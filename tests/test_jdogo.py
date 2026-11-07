@@ -1,0 +1,91 @@
+"""
+Tests for JDogo Python SDK.
+"""
+
+import unittest
+import jdogo
+
+class TestJDogoPython(unittest.TestCase):
+
+    def test_compact_roundtrip_list_of_dicts(self):
+        data = [
+            {"id": 1, "name": "Alice", "score": 95.5, "active": True},
+            {"id": 2, "name": "Bob", "score": 88.0, "active": False},
+            {"id": 3, "name": "Charlie", "score": 72.3, "active": True}
+        ]
+        compact_str = jdogo.dumps(data)
+        self.assertTrue(compact_str.startswith("@id,name,score,active\n"))
+        self.assertIn("1|Alice|95.5|true", compact_str)
+        self.assertIn("2|Bob|88.0|false", compact_str)
+        
+        decoded = jdogo.loads(compact_str)
+        self.assertEqual(len(decoded), 3)
+        self.assertEqual(decoded[0]["name"], "Alice")
+        self.assertEqual(decoded[0]["id"], 1)
+        self.assertEqual(decoded[0]["active"], True)
+        self.assertEqual(decoded[1]["name"], "Bob")
+        self.assertEqual(decoded[1]["active"], False)
+
+    def test_compact_escaping(self):
+        data = [
+            {"title": "Pipe | Test", "desc": "Line1\nLine2", "tags": "a,b,c"}
+        ]
+        compact_str = jdogo.dumps(data)
+        self.assertIn("Pipe \\| Test", compact_str)
+        self.assertIn("Line1\\nLine2", compact_str)
+        
+        decoded = jdogo.loads(compact_str)
+        item = decoded if isinstance(decoded, dict) else decoded[0]
+        self.assertEqual(item["title"], "Pipe | Test")
+        self.assertEqual(item["desc"], "Line1\nLine2")
+
+    def test_empty_and_nulls(self):
+        self.assertEqual(jdogo.dumps([]), "@empty[]")
+        self.assertEqual(jdogo.loads("@empty[]"), [])
+        self.assertIsNone(jdogo.loads("null"))
+        self.assertIsNone(jdogo.loads("~"))
+
+    def test_typed_roundtrip(self):
+        data = [
+            {"id": 100, "name": "Eve", "balance": 1250.75}
+        ]
+        typed_str = jdogo.dumps(data, mode="typed")
+        self.assertTrue(typed_str.startswith("!JDOGO/2 @mode TYPED"))
+        self.assertIn("@fields", typed_str)
+        
+        decoded = jdogo.loads(typed_str)
+        item = decoded if isinstance(decoded, dict) else decoded[0]
+        self.assertEqual(item["name"], "Eve")
+        self.assertEqual(item["id"], 100)
+        self.assertEqual(item["balance"], 1250.75)
+
+    def test_optimizer_savings(self):
+        data = [
+            {"user_id": i, "username": f"user_{i}", "email": f"user_{i}@example.com", "role": "admin"}
+            for i in range(10)
+        ]
+        savings = jdogo.calculate_savings(data)
+        self.assertGreater(savings["token_reduction_pct"], 10.0)
+        self.assertGreater(savings["byte_reduction_pct"], 10.0)
+        self.assertIn("@user_id,username,email,role", savings["jdogo_payload"])
+
+    def test_optimize_prompt(self):
+        data = [{"id": 1, "task": "analyze metrics"}]
+        template = "Please execute the following tasks: {{data}}"
+        result = jdogo.optimize_prompt(template, data)
+        self.assertIn(jdogo.JDOGO_LLM_INSTRUCTION, result)
+        self.assertIn("@id,task", result)
+        self.assertIn("1|analyze metrics", result)
+
+    def test_file_dump_load(self):
+        import io
+        data = [{"a": 1, "b": "test"}]
+        buf = io.StringIO()
+        jdogo.dump(data, buf)
+        buf.seek(0)
+        loaded = jdogo.load(buf)
+        item = loaded if isinstance(loaded, dict) else loaded[0]
+        self.assertEqual(item["b"], "test")
+
+if __name__ == '__main__':
+    unittest.main()

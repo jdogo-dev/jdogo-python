@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jdogo"
+version = "2.0.0"
+authors = [
+  { name = "JDogo Project", email = "info@jdogo.com" },
+]
+description = "Ultra-compact, LLM-optimized serialization format and context management SDK for Python"
+readme = "README.md"
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+"Homepage" = "https://github.com/khaledmos3ad/jdogo"
+"Bug Tracker" = "https://github.com/khaledmos3ad/jdogo/issues"
