@@ -87,5 +87,27 @@ class TestJDogoPython(unittest.TestCase):
         item = loaded if isinstance(loaded, dict) else loaded[0]
         self.assertEqual(item["b"], "test")
 
+    def test_security_max_depth_exceeded(self):
+        curr = ["leaf"]
+        for _ in range(70):
+            curr = [curr]
+        with self.assertRaises(ValueError) as ctx:
+            jdogo.dumps(curr)
+        self.assertIn("Maximum recursion depth exceeded", str(ctx.exception))
+
+    def test_security_max_payload_exceeded(self):
+        from jdogo.compact import decode
+        big_text = "@id,name\n" + ("1|Alice\n" * 1000)
+        with self.assertRaises(ValueError) as ctx:
+            decode(big_text, max_payload_bytes=100)
+        self.assertIn("Payload size exceeds", str(ctx.exception))
+
+    def test_security_max_collection_exceeded(self):
+        from jdogo.compact import decode
+        rows = "@id,name\n" + "\n".join(f"{i}|name" for i in range(10))
+        with self.assertRaises(ValueError) as ctx:
+            decode(rows, max_collection_size=5)
+        self.assertIn("Collection size exceeds maximum allowed rows", str(ctx.exception))
+
 if __name__ == '__main__':
     unittest.main()

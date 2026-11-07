@@ -6,7 +6,13 @@ from typing import Any, List, Dict, Union, Optional
 import io
 import re
 
-def escape_value(val: Any) -> str:
+DEFAULT_MAX_DEPTH = 64
+DEFAULT_MAX_COLLECTION_SIZE = 100_000
+DEFAULT_MAX_PAYLOAD_BYTES = 50 * 1024 * 1024
+
+def escape_value(val: Any, depth: int = 1, max_depth: int = DEFAULT_MAX_DEPTH) -> str:
+    if depth > max_depth:
+        raise ValueError(f"Maximum recursion depth exceeded: {depth} > {max_depth}")
     if val is None:
         return "~"
     if isinstance(val, bool):
@@ -16,12 +22,12 @@ def escape_value(val: Any) -> str:
     if isinstance(val, list):
         if not val:
             return "[]"
-        items = [escape_value(x) for x in val]
+        items = [escape_value(x, depth + 1, max_depth) for x in val]
         return "[" + ",".join(items) + "]"
     if isinstance(val, dict):
         if not val:
             return "{}"
-        items = [f"{k}={escape_value(v)}" for k, v in val.items()]
+        items = [f"{k}={escape_value(v, depth + 1, max_depth)}" for k, v in val.items()]
         return "{" + ",".join(items) + "}"
     
     # String escaping
@@ -31,7 +37,9 @@ def escape_value(val: Any) -> str:
     s = s.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "\\n").replace("\r", "\\r")
     return s
 
-def unescape_value(token: str) -> Any:
+def unescape_value(token: str, depth: int = 1, max_depth: int = DEFAULT_MAX_DEPTH) -> Any:
+    if depth > max_depth:
+        raise ValueError(f"Maximum recursion depth exceeded: {depth} > {max_depth}")
     if token is None or token == "" or token == "~" or token == "null":
         return None
     if token == '""':
@@ -55,7 +63,7 @@ def unescape_value(token: str) -> Any:
         if not inner:
             return []
         parts = split_respecting_escapes(inner, ",")
-        return [unescape_value(p.strip()) for p in parts]
+        return [unescape_value(p.strip(), depth + 1, max_depth) for p in parts]
     
     # Check if map
     if token.startswith("{") and token.endswith("}"):
@@ -67,7 +75,7 @@ def unescape_value(token: str) -> Any:
         for p in parts:
             if "=" in p:
                 k, v = p.split("=", 1)
-                result[k.strip()] = unescape_value(v.strip())
+                result[k.strip()] = unescape_value(v.strip(), depth + 1, max_depth)
             else:
                 result[p.strip()] = None
         return result
@@ -180,10 +188,17 @@ def encode(obj: Any) -> str:
 
     return escape_value(obj)
 
-def decode(text: str) -> Any:
+def decode(
+    text: str,
+    max_depth: int = DEFAULT_MAX_DEPTH,
+    max_collection_size: int = DEFAULT_MAX_COLLECTION_SIZE,
+    max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES
+) -> Any:
     """Decode JDogo Compact text into Python objects."""
     if not text:
         return None
+    if len(text.encode("utf-8")) > max_payload_bytes:
+        raise ValueError(f"Payload size exceeds maximum allowed bytes: {max_payload_bytes}")
     s = text.strip()
     if s == "null" or s == "~":
         return None
@@ -192,6 +207,8 @@ def decode(text: str) -> Any:
     if s.startswith("@nulls[") and s.endswith("]"):
         try:
             count = int(s[7:-1])
+            if count > max_collection_size:
+                raise ValueError(f"Collection size exceeds maximum allowed items: {max_collection_size}")
             return [None] * count
         except ValueError:
             return []
@@ -203,8 +220,10 @@ def decode(text: str) -> Any:
             if not inner:
                 return []
             parts = split_respecting_escapes(inner, ",")
-            return [unescape_value(p.strip()) for p in parts]
-        return unescape_value(s)
+            if len(parts) > max_collection_size:
+                raise ValueError(f"Collection size exceeds maximum allowed items: {max_collection_size}")
+            return [unescape_value(p.strip(), 1, max_depth) for p in parts]
+        return unescape_value(s, 1, max_depth)
     
     lines = [line for line in s.splitlines() if line]
     if not lines:
@@ -212,11 +231,13 @@ def decode(text: str) -> Any:
     
     header_line = lines[0]
     if not header_line.startswith("@"):
-        return unescape_value(s)
+        return unescape_value(s, 1, max_depth)
     
     header_fields = [f.strip() for f in split_respecting_escapes(header_line[1:], ",")]
     
     rows = lines[1:]
+    if len(rows) > max_collection_size:
+        raise ValueError(f"Collection size exceeds maximum allowed rows: {max_collection_size}")
     if len(rows) == 1 and not lines[0].startswith("@@"):
         # Single object or 1-element list?
         # If input was single object, decode as dict. If decoded in array context, caller knows.

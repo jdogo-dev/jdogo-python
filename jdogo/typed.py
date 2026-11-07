@@ -3,7 +3,13 @@ Typed format encoder and decoder for JDogo.
 """
 
 from typing import Any, List, Dict, Optional
-from .compact import escape_value, unescape_value, split_respecting_escapes
+from .compact import (
+    escape_value,
+    unescape_value,
+    split_respecting_escapes,
+    DEFAULT_MAX_PAYLOAD_BYTES,
+    DEFAULT_MAX_COLLECTION_SIZE
+)
 
 MAGIC_HEADER = "!JDOGO/2 @mode TYPED"
 
@@ -73,10 +79,12 @@ def encode(obj: Any) -> str:
     t = infer_type(obj)
     return f"{MAGIC_HEADER} @type {t}\n" + escape_value(obj)
 
-def decode(text: str) -> Any:
+def decode(text: str, max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES, max_collection_size: int = DEFAULT_MAX_COLLECTION_SIZE) -> Any:
     """Decode JDogo Typed format text into Python objects."""
     if not text:
         return None
+    if len(text.encode("utf-8")) > max_payload_bytes:
+        raise ValueError(f"Payload size exceeds maximum allowed limit of {max_payload_bytes} bytes")
     s = text.strip()
     if s.startswith(MAGIC_HEADER):
         s = s[len(MAGIC_HEADER):].strip()
@@ -90,8 +98,12 @@ def decode(text: str) -> Any:
         if len(match) > 1:
             try:
                 count = int(match[1].split()[0])
+                if count > max_collection_size:
+                    raise ValueError(f"Collection size {count} exceeds maximum allowed limit of {max_collection_size}")
                 return [None] * count
-            except ValueError:
+            except ValueError as e:
+                if "exceeds" in str(e):
+                    raise
                 return []
         return []
 
@@ -107,6 +119,8 @@ def decode(text: str) -> Any:
             if not inner:
                 return []
             parts = split_respecting_escapes(inner, ",")
+            if len(parts) > max_collection_size:
+                raise ValueError(f"Collection size {len(parts)} exceeds maximum allowed limit of {max_collection_size}")
             return [unescape_value(p.strip()) for p in parts]
         return unescape_value(rest)
 
@@ -118,6 +132,8 @@ def decode(text: str) -> Any:
     field_names = [f.split(":")[0].strip() if ":" in f else f for f in fields_with_types]
 
     rows = lines[1:]
+    if len(rows) > max_collection_size:
+        raise ValueError(f"Collection size {len(rows)} exceeds maximum allowed limit of {max_collection_size}")
     result = []
     for line in rows:
         if line == "null":
