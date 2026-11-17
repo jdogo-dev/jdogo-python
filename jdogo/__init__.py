@@ -7,6 +7,8 @@ import io
 
 from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
+from .doc import encode as doc_encode, decode as doc_decode
+from . import doc
 from .optimizer import estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call, JDOGO_LLM_INSTRUCTION
 from .adapters import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function
 
@@ -39,6 +41,9 @@ __all__ = [
     "load",
     "compact_encode",
     "compact_decode",
+    "doc_encode",
+    "doc_decode",
+    "doc",
     "typed_encode",
     "typed_decode",
     "estimate_tokens",
