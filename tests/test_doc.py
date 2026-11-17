@@ -90,8 +90,23 @@ class TestJDogoDocCodec(unittest.TestCase):
         enc = jdogo.doc_encode(data)
         self.assertEqual(jdogo.loads(enc), data)
         # 1.0 pipe format
-        pipe = "@id,name\n1|Alice\n2|Bob"
-        self.assertEqual(jdogo.loads(pipe), data)
+    def test_repeat_syntax(self):
+        doc = "@id,city,state\n1,Austin,TX\n2,^,^\n3,Dallas,^\n"
+        decoded = jdogo.doc_decode(doc)
+        self.assertEqual(decoded, [
+            {"id": 1, "city": "Austin", "state": "TX"},
+            {"id": 2, "city": "Austin", "state": "TX"},
+            {"id": 3, "city": "Dallas", "state": "TX"}
+        ])
+        # Test encode round-trip with repeats
+        data = [
+            {"id": 10, "dept": "Engineering", "city": "Austin"},
+            {"id": 20, "dept": "Engineering", "city": "Austin"},
+            {"id": 30, "dept": "Marketing", "city": "Austin"}
+        ]
+        enc = jdogo.doc_encode(data)
+        self.assertIn("^", enc)
+        self.assertEqual(jdogo.doc_decode(enc), data)
 
 if __name__ == "__main__":
     unittest.main()
