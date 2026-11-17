@@ -5,6 +5,7 @@ Compact format encoder and decoder for JDogo.
 from typing import Any, List, Dict, Union, Optional
 import io
 import re
+from .doc import decode as doc_decode
 
 DEFAULT_MAX_DEPTH = 64
 DEFAULT_MAX_COLLECTION_SIZE = 100_000
@@ -228,7 +229,15 @@ def decode(
     lines = [line for line in s.splitlines() if line]
     if not lines:
         return None
-    
+
+    # Check if JDogo 2.0 DocCodec format (e.g. no pipe delimiter in rows)
+    is_pipe_delimited = len(lines) > 1 and any("|" in line for line in lines[1:])
+    if not is_pipe_delimited:
+        try:
+            return doc_decode(s, max_depth, max_collection_size)
+        except Exception:
+            pass
+
     header_line = lines[0]
     if not header_line.startswith("@"):
         return unescape_value(s, 1, max_depth)
