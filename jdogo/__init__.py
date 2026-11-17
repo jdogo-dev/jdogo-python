@@ -11,7 +11,7 @@ from .doc import encode as doc_encode, decode as doc_decode
 from .streaming import JDogoStreamReader, JDogoStreamWriter
 from . import doc
 from .optimizer import estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call, JDOGO_LLM_INSTRUCTION
-from .adapters import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function
+from .adapters import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function, jdogo_tool, from_dataframe, to_dataframe
 
 __version__ = "2.0.0"
 
@@ -57,4 +57,7 @@ __all__ = [
     "wrap_tool_function",
     "JDogoStreamReader",
     "JDogoStreamWriter",
+    "jdogo_tool",
+    "from_dataframe",
+    "to_dataframe",
 ]
