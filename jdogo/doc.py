@@ -33,6 +33,7 @@ class Field:
         self.prefix: Optional[str] = None
         self.delta = False
         self.prev: Optional[int] = None
+        self.prev_val: Any = None
 
 class Opts:
     def __init__(self, nest: bool, opt: bool):
@@ -72,7 +73,7 @@ def needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
     for ch in s:
         if unsafe_char(ch, in_wrap):
             return True
-    if s in ('~', 'true', 'false', 'null'):
+    if s in ('~', 'true', 'false', 'null', '^'):
         return True
     return looks_numeric(s)
 
@@ -328,8 +329,23 @@ def write_fields(fields: List[Field], m: Dict[str, Any], started: List[bool], in
                 out.append(",")
             started[0] = True
             if v is not ABSENT:
-                out.append(write_leaf(f, v, in_wrap))
+                if not in_wrap and f.kind == ANY and f.prev_val is not None and v == f.prev_val and is_repeat_shorter(v):
+                    out.append('^')
+                else:
+                    out.append(write_leaf(f, v, in_wrap))
+                    f.prev_val = v
     return "".join(out)
+
+def is_repeat_shorter(v: Any) -> bool:
+    if isinstance(v, str):
+        return len(v) > 1 or needs_quote_value(v, False, False)
+    if isinstance(v, bool):
+        return True
+    if isinstance(v, int):
+        return v <= -10 or v >= 10
+    if isinstance(v, float):
+        return True
+    return False
 
 def write_leaf(f: Field, v: Any, in_wrap: bool) -> str:
     if f.kind == DICT:
@@ -351,6 +367,9 @@ def write_leaf(f: Field, v: Any, in_wrap: bool) -> str:
     return write_inline(v, in_wrap, False)
 
 def encode_table(prefix: str, fields: List[Field], maps: List[Dict[str, Any]], keys: Optional[List[str]]) -> str:
+    for f in fields:
+        f.prev = None
+        f.prev_val = None
     lines = [prefix + write_header_specs(fields)]
     for i, m in enumerate(maps):
         started = [False]
@@ -701,7 +720,16 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         cur = diff if f.prev is None else f.prev + diff
         f.prev = cur
         return cur
-    return parse_value(c, in_wrap)
+    if not in_wrap and c.peek() == '^':
+        p = c.p
+        next_char = c.s[p + 1] if p + 1 < len(c.s) else ''
+        if p + 1 >= len(c.s) or next_char in (',', ']', '}', ';', '\n', '\r') or (in_wrap and next_char == ')'):
+            c.p += 1
+            return f.prev_val
+    v = parse_value(c, in_wrap)
+    if v is not ABSENT:
+        f.prev_val = v
+    return v
 
 def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any:
     s = text.rstrip('\r\n')
@@ -747,6 +775,9 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
         c.p = 3
 
     fields = parse_specs(c)
+    for f in fields:
+        f.prev = None
+        f.prev_val = None
 
     if mode == 0:
         rows = []
