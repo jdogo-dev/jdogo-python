@@ -18,4 +18,9 @@ setup(
         "Topic :: Software Development :: Libraries :: Python Modules"
     ],
     python_requires=">=3.9",
+    entry_points={
+        "console_scripts": [
+            "jdogo=jdogo.cli:main",
+        ],
+    },
 )
