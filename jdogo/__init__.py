@@ -35,11 +35,30 @@ def load(fp: IO[str]) -> Any:
     """Deserialize fp to a Python object."""
     return loads(fp.read())
 
+def to_columnar_dict(text: str) -> dict:
+    """Parses JDogo text directly into a columnar dictionary {col_name: [values]}."""
+    rows = loads(text)
+    if not rows or not isinstance(rows, list) or not isinstance(rows[0], dict):
+        return {}
+    cols = list(rows[0].keys())
+    res = {c: [] for c in cols}
+    for r in rows:
+        for c in cols:
+            res[c].append(r.get(c))
+    return res
+
+def to_pandas(text: str):
+    """Converts JDogo text directly into a Pandas DataFrame if pandas is installed."""
+    import pandas as pd
+    return pd.DataFrame(to_columnar_dict(text))
+
 __all__ = [
     "dumps",
     "loads",
     "dump",
     "load",
+    "to_columnar_dict",
+    "to_pandas",
     "compact_encode",
     "compact_decode",
     "doc_encode",
@@ -61,3 +80,4 @@ __all__ = [
     "from_dataframe",
     "to_dataframe",
 ]
+
