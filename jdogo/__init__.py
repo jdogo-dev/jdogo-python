@@ -2,6 +2,8 @@
 JDogo: Ultra-compact, LLM-optimized serialization format and context management SDK.
 """
 
+__version__ = "2.0.0"
+
 from typing import Any, IO
 import io
 
@@ -12,8 +14,12 @@ from .streaming import JDogoStreamReader, JDogoStreamWriter
 from . import doc
 from .optimizer import estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call, JDOGO_LLM_INSTRUCTION
 from .adapters import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function, jdogo_tool, from_dataframe, to_dataframe
-
-__version__ = "2.0.0"
+from .ai import get_system_prompt_header, wrap_tool_output, compress_context, STANDARD_JDOGO_SYSTEM_PROMPT
+from .middleware import jdogo_response, jdogo_flask_response, JDogoFastAPIMiddleware
+def cli_main():
+    """CLI entrypoint."""
+    from .cli import main
+    return main()
 
 def dumps(obj: Any, mode: str = "compact") -> str:
     """Serialize obj to a JDogo formatted str."""
@@ -79,5 +85,13 @@ __all__ = [
     "jdogo_tool",
     "from_dataframe",
     "to_dataframe",
+    "get_system_prompt_header",
+    "wrap_tool_output",
+    "compress_context",
+    "STANDARD_JDOGO_SYSTEM_PROMPT",
+    "jdogo_response",
+    "jdogo_flask_response",
+    "JDogoFastAPIMiddleware",
+    "cli_main",
 ]
 
