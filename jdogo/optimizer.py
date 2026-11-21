@@ -1,11 +1,19 @@
 """
 AI Prompt and Token Optimizer for JDogo Python SDK.
+Uses real tiktoken BPE token counting with compact production JSON baselines.
 """
 
-from typing import Any, Union, Optional
+from typing import Any, Union, Optional, Dict
 import json
 from .compact import encode as compact_encode
 from .typed import encode as typed_encode
+
+try:
+    import tiktoken
+    _TIKTOKEN_AVAILABLE = True
+except ImportError:
+    tiktoken = None
+    _TIKTOKEN_AVAILABLE = False
 
 JDOGO_LLM_INSTRUCTION = (
     "You are processing data formatted using JDogo (an ultra-compact tabular data format). "
@@ -13,39 +21,76 @@ JDOGO_LLM_INSTRUCTION = (
     "Subsequent rows contain values separated by '|'. Null values are represented by '~' or 'null'."
 )
 
-def estimate_tokens(text: str) -> int:
+_ENCODING_CACHE = {}
+
+def get_bpe_encoding(model_name: str = "gpt-4o"):
+    if not _TIKTOKEN_AVAILABLE:
+        return None
+    model_lower = model_name.lower()
+    enc_name = "o200k_base" if any(k in model_lower for k in ("4o", "o1", "o3", "omni")) else "cl100k_base"
+    if enc_name not in _ENCODING_CACHE:
+        try:
+            _ENCODING_CACHE[enc_name] = tiktoken.get_encoding(enc_name)
+        except Exception:
+            try:
+                _ENCODING_CACHE[enc_name] = tiktoken.encoding_for_model(model_name)
+            except Exception:
+                return None
+    return _ENCODING_CACHE.get(enc_name)
+
+def count_tokens(text: str, model_name: str = "gpt-4o") -> int:
     """
-    Estimate token count for a given text using standard LLM BPE heuristic (~3.8 chars per token).
+    Count tokens using genuine BPE tokenizer (tiktoken) if available,
+    falling back to calibrated character heuristic.
     """
     if not text:
         return 0
-    # Heuristic: count words + punctuation
-    length = len(text)
-    token_est = int(length / 3.8)
-    return max(1, token_est)
+    enc = get_bpe_encoding(model_name)
+    if enc is not None:
+        try:
+            return len(enc.encode(text))
+        except Exception:
+            pass
+    # Fallback heuristic: ~3.8 chars per token for structured text
+    return max(1, int(len(text) / 3.8))
 
-def calculate_savings(json_data: Any, mode: str = "compact") -> dict:
+def estimate_tokens(text: str) -> int:
+    """Backward compatibility alias for count_tokens."""
+    return count_tokens(text, "gpt-4o")
+
+def calculate_savings(
+    json_data: Any,
+    mode: str = "compact",
+    model_name: str = "gpt-4o"
+) -> Dict[str, Any]:
     """
-    Calculate size and estimated token savings between standard JSON and JDogo format.
+    Calculate size and exact token savings between production compact JSON and JDogo format.
+    Baseline is production compact JSON: json.dumps(..., separators=(',', ':')).
     """
     if isinstance(json_data, str):
-        json_str = json_data
-        obj = json.loads(json_data)
+        try:
+            obj = json.loads(json_data)
+            json_str = json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
+        except Exception:
+            json_str = json_data
+            obj = json_data
     else:
-        json_str = json.dumps(json_data, indent=2)
         obj = json_data
+        json_str = json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
 
     jdogo_str = compact_encode(obj) if mode == "compact" else typed_encode(obj)
     
     json_bytes = len(json_str.encode("utf-8"))
     jdogo_bytes = len(jdogo_str.encode("utf-8"))
     
-    json_tokens = estimate_tokens(json_str)
-    jdogo_tokens = estimate_tokens(jdogo_str)
+    json_tokens = count_tokens(json_str, model_name)
+    jdogo_tokens = count_tokens(jdogo_str, model_name)
     
     token_savings_pct = round(((json_tokens - jdogo_tokens) / max(1, json_tokens)) * 100, 2)
     byte_savings_pct = round(((json_bytes - jdogo_bytes) / max(1, json_bytes)) * 100, 2)
     
+    measurement_method = "EXACT_BPE" if _TIKTOKEN_AVAILABLE else "ESTIMATED_HEURISTIC"
+
     return {
         "json_bytes": json_bytes,
         "jdogo_bytes": jdogo_bytes,
@@ -53,6 +98,8 @@ def calculate_savings(json_data: Any, mode: str = "compact") -> dict:
         "jdogo_tokens": jdogo_tokens,
         "byte_reduction_pct": byte_savings_pct,
         "token_reduction_pct": token_savings_pct,
+        "measurement_method": measurement_method,
+        "model": model_name,
         "jdogo_payload": jdogo_str
     }
 
