@@ -31,6 +31,7 @@ class Field:
         self.dict: Optional[List[str]] = None
         self.dict_index: Optional[Dict[str, int]] = None
         self.prefix: Optional[str] = None
+        self.suffix: Optional[str] = None
         self.delta = False
         self.prev: Optional[int] = None
         self.prev_val: Any = None
@@ -485,6 +486,19 @@ def parse_token(c: Cursor, in_wrap: bool) -> str:
         c.p += 1
     return c.s[start:c.p]
 
+def parse_value_token(c: Cursor, in_wrap: bool) -> str:
+    """A bare value runs to the next ',', ']', '}', ';' or line end (and ')' inside a wrap), as in Java:
+    ':' and brackets inside it are text (timestamps, URLs, "key: value")."""
+    start = c.p
+    stop_chars = {',', '\n', '\r', ']', '}', ';'}
+    if in_wrap:
+        stop_chars.add(')')
+    while not c.eof():
+        if c.peek() in stop_chars:
+            break
+        c.p += 1
+    return c.s[start:c.p]
+
 def parse_value(c: Cursor, in_wrap: bool) -> Any:
     if c.eof():
         return ABSENT
@@ -532,7 +546,7 @@ def parse_value(c: Cursor, in_wrap: bool) -> Any:
         c.leave()
         return obj
 
-    tok = parse_token(c, in_wrap)
+    tok = parse_value_token(c, in_wrap)
     if tok in ('~', 'null'):
         return None
     if tok == 'true':
@@ -563,7 +577,7 @@ def parse_spec(c: Cursor) -> Field:
         name = parse_quoted(c)
     else:
         start = c.p
-        stop = set("{[?=@+^,}\n\r")
+        stop = set("{[?=@+^$,}\n\r")
         while not c.eof() and c.peek() not in stop:
             c.p += 1
         name = c.s[start:c.p]
@@ -612,24 +626,31 @@ def parse_spec(c: Cursor) -> Field:
                 c.p += 1
                 continue
             break
-    elif ch == '^':
-        c.p += 1
-        f.kind = PREFIX
-        if not c.eof() and c.peek() == '"':
-            f.prefix = parse_quoted(c)
-        else:
-            start = c.p
-            stop = set("+,}\n\r;")
-            while not c.eof() and c.peek() not in stop:
-                c.p += 1
-            f.prefix = c.s[start:c.p]
-        if not c.eof() and c.peek() == '+':
+    elif ch in ('^', '$', '+'):
+        # Affix modifiers in any order, as the Java codec writes them: ^prefix, $suffix, + (delta).
+        while not c.eof() and c.peek() in ('^', '$', '+'):
+            mod = c.peek()
             c.p += 1
-            f.delta = True
-    elif ch == '+':
-        c.p += 1
-        f.kind = DELTA
-        f.delta = True
+            if mod == '+':
+                if f.kind == PREFIX:
+                    f.delta = True
+                else:
+                    f.kind = DELTA
+                    f.delta = True
+                continue
+            f.kind = PREFIX
+            if not c.eof() and c.peek() == '"':
+                val = parse_quoted(c)
+            else:
+                start = c.p
+                stop = set("+,}\n\r;" + ('$' if mod == '^' else '^'))
+                while not c.eof() and c.peek() not in stop:
+                    c.p += 1
+                val = c.s[start:c.p]
+            if mod == '^':
+                f.prefix = val
+            else:
+                f.suffix = val
     return f
 
 def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started: List[bool], in_wrap: bool) -> None:
@@ -637,28 +658,29 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
         if f.kind == CONST:
             target[f.name] = f.const_val
             continue
+        if f.kind == OBJ and not f.wrapped:
+            # An unwrapped object writes no separator of its own: its fields are cells of this row.
+            sub = {}
+            parse_fields(c, f.sub or [], sub, started, in_wrap)
+            target[f.name] = sub
+            continue
         if started[0]:
             if not c.eof() and c.peek() == ',':
                 c.p += 1
         started[0] = True
 
         if f.kind == OBJ:
-            if not f.wrapped:
+            if c.eof() or c.peek() in (',', '\n', '\r'):
+                pass
+            elif c.peek() == '~':
+                c.p += 1
+                target[f.name] = None
+            elif c.peek() == '(':
+                c.p += 1
                 sub = {}
-                parse_fields(c, f.sub or [], sub, started, in_wrap)
+                parse_fields(c, f.sub or [], sub, [False], True)
+                c.expect(')')
                 target[f.name] = sub
-            else:
-                if c.eof() or c.peek() in (',', '\n', '\r'):
-                    pass
-                elif c.peek() == '~':
-                    c.p += 1
-                    target[f.name] = None
-                elif c.peek() == '(':
-                    c.p += 1
-                    sub = {}
-                    parse_fields(c, f.sub or [], sub, [False], True)
-                    c.expect(')')
-                    target[f.name] = sub
         elif f.kind == ARR:
             if c.eof() or c.peek() in (',', '\n', '\r'):
                 pass
@@ -692,10 +714,14 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
                 c.expect(']')
                 target[f.name] = lst
         else:
-            if c.eof() or c.peek() in (',', '\n', '\r'):
+            # An empty cell (field absent) ends at ',' or the line, or at ';' / ']' inside a list item
+            # and ')' inside a wrap.
+            if c.eof() or c.peek() in (',', '\n', '\r', ';', ']') or (in_wrap and c.peek() == ')'):
                 pass
             else:
-                target[f.name] = parse_leaf(c, f, in_wrap)
+                v = parse_leaf(c, f, in_wrap)
+                if v is not ABSENT:
+                    target[f.name] = v
 
 def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
     if f.kind == DICT:
@@ -706,14 +732,17 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         except ValueError:
             return idx_tok
     if f.kind == PREFIX:
+        if not c.eof() and c.peek() == '~':
+            c.p += 1
+            return None
         if f.delta:
             diff_tok = parse_token(c, in_wrap)
             diff = int(diff_tok)
             cur = diff if f.prev is None else f.prev + diff
             f.prev = cur
-            return (f.prefix or "") + str(cur)
-        suf = parse_quoted(c) if c.peek() == '"' else parse_token(c, in_wrap)
-        return (f.prefix or "") + suf
+            return (f.prefix or "") + str(cur) + (f.suffix or "")
+        mid = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, in_wrap)
+        return (f.prefix or "") + mid + (f.suffix or "")
     if f.kind == DELTA:
         diff_tok = parse_token(c, in_wrap)
         diff = int(diff_tok)
@@ -731,6 +760,77 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         f.prev_val = v
     return v
 
+HYBRID_NUMBER_RE = re.compile(r'-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$')
+
+
+def read_hybrid_scalar(c: Cursor, dense_cell: bool) -> Any:
+    if c.eof():
+        raise c.err("missing value")
+    ch = c.peek()
+    if ch == '"':
+        return parse_quoted(c)
+    if not dense_cell and ch in ('{', '['):
+        return parse_value(c, False)
+    start = c.p
+    while not c.eof():
+        x = c.peek()
+        if x == ' ' or x == '\n' or (dense_cell and x == ','):
+            break
+        c.p += 1
+    tok = c.s[start:c.p]
+    if not tok:
+        raise c.err("empty value")
+    if tok == '~':
+        return None
+    if tok == 'true':
+        return True
+    if tok == 'false':
+        return False
+    if HYBRID_NUMBER_RE.match(tok):
+        if '.' in tok or 'e' in tok or 'E' in tok:
+            return float(tok)
+        return int(tok)
+    return tok
+
+
+def decode_hybrid(c: Cursor) -> List[Dict[str, Any]]:
+    """Hybrid rows: '@:a,b' then per line the a,b cells as CSV, then ' name=value' for each other field."""
+    c.p = 2
+    dense: List[str] = []
+    while not c.eof() and c.peek() != '\n':
+        st = c.p
+        while not c.eof() and c.peek() not in (',', '\n'):
+            c.p += 1
+        dense.append(c.s[st:c.p])
+        if not c.eof() and c.peek() == ',':
+            c.p += 1
+    rows: List[Dict[str, Any]] = []
+    while not c.eof():
+        c.expect('\n')
+        if len(rows) >= c.max_collection:
+            raise ValueError("Maximum collection size exceeded")
+        row: Dict[str, Any] = {}
+        for i, name in enumerate(dense):
+            if i > 0:
+                c.expect(',')
+            row[name] = read_hybrid_scalar(c, True)
+        first = not dense
+        while not c.eof() and c.peek() != '\n':
+            if not first:
+                c.expect(' ')
+            first = False
+            st = c.p
+            while not c.eof() and c.peek() not in ('=', ' ', '\n'):
+                c.p += 1
+            key = c.s[st:c.p]
+            if not key:
+                raise c.err("empty field name")
+            c.expect('=')
+            row[key] = read_hybrid_scalar(c, False)
+        rows.append(row)
+    return rows
+
+
 def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any:
     s = text.rstrip('\r\n')
     if not s:
@@ -746,6 +846,8 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
         return v
 
     c.p = 1
+    if s.startswith(":", 1):
+        return decode_hybrid(c)
     if s.startswith("[]", 1):
         c.p = 3
         rows = []
