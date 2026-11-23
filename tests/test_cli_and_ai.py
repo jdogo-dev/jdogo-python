@@ -31,11 +31,20 @@ class TestCliAndAi(unittest.TestCase):
         out = wrap_tool_output(data, max_tokens=20)
         self.assertIn("TRUNCATED", out)
 
+        out_auto = wrap_tool_output(data, max_tokens=20, mode="auto")
+        self.assertIn("TRUNCATED", out_auto)
+        self.assertIn("@id,desc", out_auto)
+
     def test_compress_context(self):
         docs = [{"title": "Doc1", "snippet": "Alpha"}, {"title": "Doc2", "snippet": "Beta"}]
         ctx = compress_context(docs)
         self.assertIn("[CONTEXT DATA]:", ctx)
         self.assertIn("Doc1|Alpha", ctx)
+
+        ctx_auto = compress_context(docs, mode="auto")
+        self.assertIn("[CONTEXT DATA]:", ctx_auto)
+        self.assertIn("@title,snippet", ctx_auto)
+        self.assertIn("Doc1,Alpha", ctx_auto)
 
     def test_cli_compact_and_decode(self):
         with tempfile.TemporaryDirectory() as tmpdir:

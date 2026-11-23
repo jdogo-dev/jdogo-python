@@ -68,7 +68,9 @@ def wrap_tool_output(data: Any, max_tokens: Optional[int] = None, mode: str = "c
             if isinstance(data, list) and len(data) > 1:
                 ratio = max(1, int(len(data) * (max_tokens / est)))
                 truncated = data[:ratio]
-                if mode == "typed":
+                if mode in ("auto", "legible"):
+                    sub_enc = encode_legible_keys(truncated)
+                elif mode == "typed":
                     sub_enc = typed_encode(truncated)
                 elif mode == "doc":
                     sub_enc = doc_encode(truncated)
@@ -101,7 +103,9 @@ def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str 
         else:
             extracted.append({"text": str(item)})
 
-    if mode == "typed":
+    if mode in ("auto", "legible"):
+        body = encode_legible_keys(extracted)
+    elif mode == "typed":
         body = typed_encode(extracted)
     elif mode == "doc":
         body = doc_encode(extracted)
