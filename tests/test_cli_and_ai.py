@@ -42,7 +42,7 @@ class TestCliAndAi(unittest.TestCase):
         self.assertIn("Doc1|Alpha", ctx)
 
         ctx_auto = compress_context(docs, mode="auto")
-        self.assertIn("[CONTEXT DATA]:", ctx_auto)
+        self.assertIn("Data (2 rows):", ctx_auto)
         self.assertIn("@title,snippet", ctx_auto)
         self.assertIn("Doc1,Alpha", ctx_auto)
 
