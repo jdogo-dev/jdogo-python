@@ -1054,7 +1054,7 @@ def _describe(specs: List[_Spec], cells: List[str], notes: List[str]) -> bool:
             nested = True
             _describe(s.sub, cells, notes)
             continue
-        cells.append(s.name)
+        cells.append(f'"{s.name}"' if "," in s.name else s.name)
         if s.kind == 1:
             nested = True
             sub: List[str] = []
