@@ -8,15 +8,17 @@ import json
 from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode
+from .legible import encode_legible_keys
 from .optimizer import estimate_tokens, calculate_savings, JDOGO_LLM_INSTRUCTION
 
-STANDARD_JDOGO_SYSTEM_PROMPT = """# FORMAT SPECIFICATION: JDOGO
+STANDARD_JDOGO_SYSTEM_PROMPT = """# FORMAT SPECIFICATION: JDOGO 2.1
 To maximize bandwidth and token efficiency, structured data is communicated using the JDogo serialization format.
 - Tabular collections begin with an '@' header row naming column keys: `@col1,col2,col3`
-- Subsequent data rows provide values separated by pipe delimiters: `val1|val2|val3`
-- Complex nested objects or lists use bracketed sub-tuples `[key:val,key2:val2]` or standard delimiters.
-- Null values are represented as `~` or `null`.
-- Escapes: literal pipes `\\|` and newlines `\\n`.
+- Subsequent data rows provide comma-separated values: `val1,val2,val3`
+- Affixes: `col^prefix` or `col$suffix` denote shared text prepended or appended to column values.
+- Constants: `col=value` denotes a constant column omitted from individual rows.
+- Complex nested objects or lists use bracketed sub-tuples `(a,b)` or `[sub1;sub2]`.
+- Null values are represented as `~`.
 When responding with structured tabular datasets, emit strictly formatted JDogo without markdown fences unless specifically requested.
 """
 
@@ -48,7 +50,9 @@ def wrap_tool_output(data: Any, max_tokens: Optional[int] = None, mode: str = "c
         data = data.to_dicts()
 
     if isinstance(data, (list, dict)):
-        if mode == "typed":
+        if mode in ("legible", "auto"):
+            encoded = encode_legible_keys(data)
+        elif mode == "typed":
             encoded = typed_encode(data)
         elif mode == "doc":
             encoded = doc_encode(data)

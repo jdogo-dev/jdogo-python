@@ -21,6 +21,11 @@ class TestCliAndAi(unittest.TestCase):
         self.assertIn("1|Alice", out)
         self.assertIn("2|Bob", out)
 
+        out_auto = wrap_tool_output(data, mode="auto")
+        self.assertIn("@id,name", out_auto)
+        self.assertIn("1,Alice", out_auto)
+        self.assertIn("2,Bob", out_auto)
+
     def test_wrap_tool_output_truncation(self):
         data = [{"id": i, "desc": f"Large description number {i} with more text"} for i in range(100)]
         out = wrap_tool_output(data, max_tokens=20)
