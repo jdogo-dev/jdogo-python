@@ -1196,7 +1196,56 @@ def layout_counted(instruction: str, data: str, question: str) -> str:
     return head + "Data (" + str(rows) + (" row" if rows == 1 else " rows") + "):\n" + data + "\n\nQuestion: " + question
 
 
-def format_prompt(data: Any, question: str) -> str:
+def is_plain_table(payload: str) -> bool:
+    """True when payload is a simple CSV table without JDogo features:
+    header of plain names, and rows with exactly that many cells, none empty, null ('~') or quoted.
+    Such a table needs no format instruction."""
+    if not payload or len(payload) < 2 or payload[0] != "@":
+        return False
+    payload = payload.rstrip("\r\n")
+    nl = payload.find("\n")
+    if nl < 0:
+        return False
+    header = payload[1:nl]
+    if not header or header.startswith(",") or header.endswith(",") or ",," in header:
+        return False
+    cols = 1
+    for c in header:
+        if c == ",":
+            cols += 1
+            continue
+        if not (c.isalnum() or c in ("_", "-", ".")):
+            return False
+    line_start = nl + 1
+    while line_start <= len(payload):
+        end = payload.find("\n", line_start)
+        if end < 0:
+            end = len(payload)
+        line = payload[line_start:end]
+        if not line or '"' in line or "\\" in line:
+            return False
+        cells = 1
+        cell_start = 0
+        for i in range(len(line) + 1):
+            if i == len(line) or line[i] == ",":
+                cell = line[cell_start:i]
+                if not cell or cell == "~":
+                    return False
+                if i < len(line):
+                    cells += 1
+                cell_start = i + 1
+        if cells != cols:
+            return False
+        if end == len(payload):
+            break
+        line_start = end + 1
+    return True
+
+
+def format_prompt(data: Any, question: str, plain_csv: bool = False) -> str:
     """Full prompt for one question over data, in the layout JDogo AUTO sends."""
     payload = encode_legible_keys(data, question)
+    if plain_csv and is_plain_table(payload):
+        return "Data:\n" + payload[1:] + "\n\nQuestion: " + question
     return layout_counted(instruction_for(payload), payload, question)
+

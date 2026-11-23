@@ -911,3 +911,113 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
         parse_fields(c, fields, row, [True], False)
         result_map[key] = row
     return result_map
+
+
+def iter_decode(text: str, max_depth: int = 64) -> Any:
+    """Stream rows from a JDogo document one by one without buffering the entire collection."""
+    s = text.rstrip('\r\n')
+    if not s:
+        return
+    c = Cursor(s, max_depth, 100_000_000)
+    if s[0] != '@':
+        v = parse_value(c, False)
+        if v is ABSENT:
+            raise c.err("empty value")
+        if not c.eof():
+            raise c.err("unexpected trailing data")
+        if isinstance(v, list):
+            yield from v
+        else:
+            yield v
+        return
+
+    c.p = 1
+    if s.startswith(":", 1):
+        dense = []
+        c.p = 2
+        while not c.eof() and c.peek() != '\n':
+            if dense:
+                c.expect(',')
+            st = c.p
+            while not c.eof() and c.peek() not in (',', '\n'):
+                c.p += 1
+            name = c.s[st:c.p]
+            if not name:
+                raise c.err("empty dense column name")
+            dense.append(name)
+        while not c.eof():
+            c.expect('\n')
+            row = {}
+            for i, name in enumerate(dense):
+                if i > 0:
+                    c.expect(',')
+                row[name] = read_hybrid_scalar(c, True)
+            first = len(dense) == 0
+            while not c.eof() and c.peek() != '\n':
+                if not first:
+                    c.expect(' ')
+                first = False
+                st = c.p
+                while not c.eof() and c.peek() not in ('=', ' ', '\n'):
+                    c.p += 1
+                key = c.s[st:c.p]
+                if not key:
+                    raise c.err("empty field name")
+                c.expect('=')
+                row[key] = read_hybrid_scalar(c, False)
+            yield row
+        return
+
+    if s.startswith("[]", 1):
+        c.p = 3
+        while not c.eof():
+            c.expect('\n')
+            row_list = []
+            while True:
+                v = parse_value(c, False)
+                if v is ABSENT:
+                    raise c.err("empty matrix cell")
+                row_list.append(v)
+                if not c.eof() and c.peek() == ',':
+                    c.p += 1
+                    continue
+                break
+            yield row_list
+        return
+
+    mode = 0
+    if s.startswith("=", 1):
+        mode = 1
+        c.p = 2
+    elif s.startswith("{}", 1):
+        mode = 2
+        c.p = 3
+
+    fields = parse_specs(c)
+    for f in fields:
+        f.prev = None
+        f.prev_val = None
+
+    if mode == 0:
+        while not c.eof():
+            c.expect('\n')
+            row_dict = {}
+            parse_fields(c, fields, row_dict, [False], False)
+            yield row_dict
+        return
+
+    if mode == 1:
+        if not c.eof():
+            c.expect('\n')
+            obj = {}
+            parse_fields(c, fields, obj, [False], False)
+            yield obj
+        return
+
+    while not c.eof():
+        c.expect('\n')
+        key = parse_quoted(c) if c.peek() == '"' else parse_token(c, False)
+        row_dict = {}
+        parse_fields(c, fields, row_dict, [True], False)
+        yield (key, row_dict)
+
