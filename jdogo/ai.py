@@ -8,7 +8,7 @@ import json
 from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode
-from .legible import encode_legible_keys
+from .legible import encode_legible_keys, instruction_for, table_rows
 from .optimizer import estimate_tokens, calculate_savings, JDOGO_LLM_INSTRUCTION
 
 STANDARD_JDOGO_SYSTEM_PROMPT = """# FORMAT SPECIFICATION: JDOGO 2.1
@@ -29,13 +29,20 @@ def get_system_prompt_header() -> str:
     """
     return STANDARD_JDOGO_SYSTEM_PROMPT.strip()
 
-def wrap_tool_output(data: Any, max_tokens: Optional[int] = None, mode: str = "compact") -> str:
+def wrap_tool_output(
+    data: Any,
+    max_tokens: Optional[int] = None,
+    mode: str = "compact",
+    include_instruction: bool = True
+) -> str:
     """
     Compresses arbitrary agent tool output (dicts, lists of dicts, or primitives)
     into an ultra-dense JDogo representation.
     
     If `max_tokens` is specified and the encoded output exceeds the limit,
     the dataset is safely truncated with a schema summary notice.
+    When `mode` is 'auto' or 'legible' and `include_instruction` is True,
+    the payload is wrapped with the canonical instruction and row count label.
     """
     if data is None:
         return "~"
@@ -52,6 +59,12 @@ def wrap_tool_output(data: Any, max_tokens: Optional[int] = None, mode: str = "c
     if isinstance(data, (list, dict)):
         if mode in ("legible", "auto"):
             encoded = encode_legible_keys(data)
+            if include_instruction:
+                instr = instruction_for(encoded)
+                rows = table_rows(encoded)
+                label = f"Data ({rows} {'row' if rows == 1 else 'rows'}):\n" if rows > 0 else "Data:\n"
+                head = f"{instr}\n\n" if instr else ""
+                encoded = f"{head}{label}{encoded}"
         elif mode == "typed":
             encoded = typed_encode(data)
         elif mode == "doc":
@@ -70,6 +83,12 @@ def wrap_tool_output(data: Any, max_tokens: Optional[int] = None, mode: str = "c
                 truncated = data[:ratio]
                 if mode in ("auto", "legible"):
                     sub_enc = encode_legible_keys(truncated)
+                    if include_instruction:
+                        instr = instruction_for(sub_enc)
+                        rows = table_rows(sub_enc)
+                        label = f"Data ({rows} {'row' if rows == 1 else 'rows'}):\n" if rows > 0 else "Data:\n"
+                        head = f"{instr}\n\n" if instr else ""
+                        sub_enc = f"{head}{label}{sub_enc}"
                 elif mode == "typed":
                     sub_enc = typed_encode(truncated)
                 elif mode == "doc":
@@ -105,6 +124,12 @@ def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str 
 
     if mode in ("auto", "legible"):
         body = encode_legible_keys(extracted)
+        instr = instruction_for(body)
+        rows = table_rows(body)
+        row_word = "row" if rows == 1 else "rows"
+        label = f"Data ({rows} {row_word}):\n" if rows > 0 else "Data:\n"
+        head = f"{instr}\n\n" if instr else ""
+        return f"{head}{label}{body}"
     elif mode == "typed":
         body = typed_encode(extracted)
     elif mode == "doc":
