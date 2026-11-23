@@ -57,7 +57,7 @@ class TestLegibleEncoderParity(unittest.TestCase):
         rows = [{"tx_id": "TX_%d" % i, "amount": i + 0.5} for i in range(1, 30)]
         p = format_prompt(rows, "Total?")
         self.assertTrue(p.startswith("Data is a CSV table of 29 rows"))
-        self.assertIn("\n\nData:\n@tx_id,amount\nTX_1,1.5\n", p)
+        self.assertIn("\n\nData (29 rows):\n@tx_id,amount\nTX_1,1.5\n", p)
         self.assertTrue(p.endswith("\n\nQuestion: Total?"))
 
 
