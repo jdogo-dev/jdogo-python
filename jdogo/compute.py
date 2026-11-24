@@ -1,0 +1,934 @@
+"""
+JDogo Compute Mode Module.
+Implements safe recursive descent parsing and deterministic evaluation
+of filter and aggregation expressions over structured tabular data.
+Zero execution of model text (no eval/exec).
+"""
+
+from typing import Any, Dict, List, Optional, Tuple, Set, Union
+import json
+import re
+
+COMPUTE_INSTRUCTION = (
+    "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n"
+    "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
+    "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
+    "Examples:\n"
+    '  count where status = "SHIPPED"\n'
+    '  sum(amount) where customer.city = "Berlin"\n'
+    "  count where items.length >= 3\n"
+    "Answer with one line: the expression only."
+)
+
+class ParseError(Exception):
+    """Raised when an expression violates the compute grammar."""
+    pass
+
+class EvalError(Exception):
+    """Raised when an expression encounters type or path errors during evaluation."""
+    pass
+
+
+# ---------------------------------------------------------------------------
+# AST Definitions
+# ---------------------------------------------------------------------------
+
+class ASTNode:
+    pass
+
+class Agg(ASTNode):
+    def __init__(self, name: str, path: Optional[List[str]] = None):
+        self.name = name.lower() # count, sum, avg, min, max
+        self.path = path # e.g. ['items', 'qty'] or ['amount']
+
+    def __repr__(self):
+        if self.path:
+            return f"{self.name}({'.'.join(self.path)})"
+        return self.name
+
+class Cond(ASTNode):
+    pass
+
+class Or(Cond):
+    def __init__(self, left: Cond, right: Cond):
+        self.left = left
+        self.right = right
+
+    def __repr__(self):
+        return f"({self.left} or {self.right})"
+
+class And(Cond):
+    def __init__(self, left: Cond, right: Cond):
+        self.left = left
+        self.right = right
+
+    def __repr__(self):
+        return f"({self.left} and {self.right})"
+
+class Not(Cond):
+    def __init__(self, inner: Cond):
+        self.inner = inner
+
+    def __repr__(self):
+        return f"not {self.inner}"
+
+class Compare(Cond):
+    def __init__(self, path: List[str], op: str, value: Any):
+        self.path = path
+        self.op = op # =, !=, <, <=, >, >=
+        self.value = value
+
+    def __repr__(self):
+        val_repr = json.dumps(self.value) if isinstance(self.value, str) else str(self.value)
+        return f"{'.'.join(self.path)} {self.op} {val_repr}"
+
+class In(Cond):
+    def __init__(self, path: List[str], values: List[Any]):
+        self.path = path
+        self.values = values
+
+    def __repr__(self):
+        vals_repr = "[" + ", ".join(json.dumps(v) if isinstance(v, str) else str(v) for v in self.values) + "]"
+        return f"{'.'.join(self.path)} in {vals_repr}"
+
+class IsNull(Cond):
+    def __init__(self, path: List[str]):
+        self.path = path
+
+    def __repr__(self):
+        return f"{'.'.join(self.path)} is null"
+
+class IsNotNull(Cond):
+    def __init__(self, path: List[str]):
+        self.path = path
+
+    def __repr__(self):
+        return f"{'.'.join(self.path)} is not null"
+
+class Query(ASTNode):
+    def __init__(self, agg: Agg, cond: Optional[Cond] = None):
+        self.agg = agg
+        self.cond = cond
+
+    def __repr__(self):
+        if self.cond:
+            return f"{self.agg} where {self.cond}"
+        return str(self.agg)
+
+
+# ---------------------------------------------------------------------------
+# Lexer
+# ---------------------------------------------------------------------------
+
+KEYWORDS = {
+    "count", "sum", "avg", "min", "max",
+    "where", "or", "and", "not", "in", "is",
+    "null", "true", "false"
+}
+
+def tokenize(s: str) -> List[Tuple[str, Any, int]]:
+    tokens: List[Tuple[str, Any, int]] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c == '(':
+            tokens.append(("LPAREN", "(", i))
+            i += 1
+        elif c == ')':
+            tokens.append(("RPAREN", ")", i))
+            i += 1
+        elif c == '[':
+            tokens.append(("LBRACKET", "[", i))
+            i += 1
+        elif c == ']':
+            tokens.append(("RBRACKET", "]", i))
+            i += 1
+        elif c == ',':
+            tokens.append(("COMMA", ",", i))
+            i += 1
+        elif c == '.':
+            tokens.append(("DOT", ".", i))
+            i += 1
+        elif c == '=':
+            tokens.append(("OP", "=", i))
+            i += 1
+        elif c == '!':
+            if i + 1 < n and s[i+1] == '=':
+                tokens.append(("OP", "!=", i))
+                i += 2
+            else:
+                raise ParseError(f"Unexpected character '!' at pos {i}")
+        elif c == '<':
+            if i + 1 < n and s[i+1] == '=':
+                tokens.append(("OP", "<=", i))
+                i += 2
+            else:
+                tokens.append(("OP", "<", i))
+                i += 1
+        elif c == '>':
+            if i + 1 < n and s[i+1] == '=':
+                tokens.append(("OP", ">=", i))
+                i += 2
+            else:
+                tokens.append(("OP", ">", i))
+                i += 1
+        elif c in ('"', "'"):
+            quote_char = c
+            start = i
+            i += 1
+            chars = []
+            while i < n and s[i] != quote_char:
+                if s[i] == '\\' and i + 1 < n:
+                    i += 1
+                    chars.append(s[i])
+                else:
+                    chars.append(s[i])
+                i += 1
+            if i >= n:
+                raise ParseError(f"Unterminated string literal at pos {start}")
+            i += 1
+            tokens.append(("STRING", "".join(chars), start))
+        elif c.isdigit() or (c == '-' and i + 1 < n and s[i+1].isdigit()):
+            start = i
+            i += 1
+            while i < n and (s[i].isdigit() or s[i] == '.'):
+                i += 1
+            num_str = s[start:i]
+            if '.' in num_str:
+                tokens.append(("NUMBER", float(num_str), start))
+            else:
+                tokens.append(("NUMBER", int(num_str), start))
+        elif c.isalpha() or c == '_':
+            start = i
+            while i < n and (s[i].isalnum() or s[i] == '_'):
+                i += 1
+            word = s[start:i]
+            lower = word.lower()
+            if lower in KEYWORDS:
+                tokens.append((lower.upper(), lower, start))
+            else:
+                tokens.append(("IDENT", word, start))
+        else:
+            raise ParseError(f"Unexpected character '{c}' at pos {i}")
+    tokens.append(("EOF", "", n))
+    return tokens
+
+
+# ---------------------------------------------------------------------------
+# Recursive Descent Parser
+# ---------------------------------------------------------------------------
+
+class Parser:
+    def __init__(self, tokens: List[Tuple[str, Any, int]]):
+        self.tokens = tokens
+        self.pos = 0
+        self.depth = 0
+
+    def current(self) -> Tuple[str, Any, int]:
+        return self.tokens[self.pos]
+
+    def peek_type(self) -> str:
+        return self.tokens[self.pos][0]
+
+    def consume(self, expected_type: Optional[str] = None) -> Tuple[str, Any, int]:
+        tok = self.current()
+        if expected_type and tok[0] != expected_type:
+            raise ParseError(f"Expected {expected_type} but got {tok[0]} at pos {tok[2]}")
+        self.pos += 1
+        return tok
+
+    def parse_path(self) -> List[str]:
+        tok = self.consume("IDENT")
+        if self.peek_type() == "LBRACKET":
+            self.consume("LBRACKET")
+            self.consume("RBRACKET")
+        parts = [tok[1]]
+        while self.peek_type() == "DOT":
+            self.consume("DOT")
+            sub = self.consume("IDENT")
+            if self.peek_type() == "LBRACKET":
+                self.consume("LBRACKET")
+                self.consume("RBRACKET")
+            parts.append(sub[1])
+        return parts
+
+    def parse_value(self) -> Any:
+        tok = self.current()
+        if tok[0] == "STRING":
+            self.consume("STRING")
+            return tok[1]
+        elif tok[0] == "NUMBER":
+            self.consume("NUMBER")
+            return tok[1]
+        elif tok[0] == "TRUE":
+            self.consume("TRUE")
+            return True
+        elif tok[0] == "FALSE":
+            self.consume("FALSE")
+            return False
+        raise ParseError(f"Expected value literal but got {tok[0]} at pos {tok[2]}")
+
+    def parse_query(self) -> Query:
+        agg = self.parse_agg()
+        cond = None
+        if self.peek_type() == "WHERE":
+            self.consume("WHERE")
+            cond = self.parse_cond()
+        if self.peek_type() != "EOF":
+            tok = self.current()
+            raise ParseError(f"Unexpected token {tok[0]} after query at pos {tok[2]}")
+        return Query(agg, cond)
+
+    def parse_agg(self) -> Agg:
+        tok = self.current()
+        if tok[0] == "COUNT":
+            self.consume("COUNT")
+            return Agg("count")
+        elif tok[0] in ("SUM", "AVG", "MIN", "MAX"):
+            name = self.consume()[1]
+            self.consume("LPAREN")
+            path = self.parse_path()
+            self.consume("RPAREN")
+            return Agg(name, path)
+        raise ParseError(f"Expected aggregate function at pos {tok[2]}")
+
+    def parse_cond(self) -> Cond:
+        left = self.parse_term()
+        while self.peek_type() == "OR":
+            self.consume("OR")
+            right = self.parse_term()
+            left = Or(left, right)
+        return left
+
+    def parse_term(self) -> Cond:
+        left = self.parse_factor()
+        while self.peek_type() == "AND":
+            self.consume("AND")
+            right = self.parse_factor()
+            left = And(left, right)
+        return left
+
+    def parse_factor(self) -> Cond:
+        if self.peek_type() == "NOT":
+            self.consume("NOT")
+            self.depth += 1
+            if self.depth > 32:
+                raise ParseError("Expression nested too deeply")
+            inner = self.parse_factor()
+            self.depth -= 1
+            return Not(inner)
+        elif self.peek_type() == "LPAREN":
+            self.consume("LPAREN")
+            self.depth += 1
+            if self.depth > 32:
+                raise ParseError("Expression nested too deeply")
+            inner = self.parse_cond()
+            self.consume("RPAREN")
+            self.depth -= 1
+            return inner
+        return self.parse_compare()
+
+    def parse_compare(self) -> Cond:
+        path = self.parse_path()
+        tok = self.current()
+        if tok[0] == "IS":
+            self.consume("IS")
+            if self.peek_type() == "NOT":
+                self.consume("NOT")
+                self.consume("NULL")
+                return IsNotNull(path)
+            self.consume("NULL")
+            return IsNull(path)
+        elif tok[0] == "IN":
+            self.consume("IN")
+            self.consume("LBRACKET")
+            values = [self.parse_value()]
+            while self.peek_type() == "COMMA":
+                self.consume("COMMA")
+                values.append(self.parse_value())
+            self.consume("RBRACKET")
+            return In(path, values)
+        elif tok[0] == "OP":
+            op = self.consume("OP")[1]
+            val = self.parse_value()
+            return Compare(path, op, val)
+        raise ParseError(f"Expected comparison operator at pos {tok[2]}")
+
+
+def parse_expression(expr_str: str) -> Query:
+    if len(expr_str) > 2000:
+        raise ParseError("Expression too long")
+    tokens = tokenize(expr_str)
+    parser = Parser(tokens)
+    return parser.parse_query()
+
+
+# ---------------------------------------------------------------------------
+# Evaluator
+# ---------------------------------------------------------------------------
+
+def _validate_path(path: List[str], rows: List[Any]) -> None:
+    if not path or not rows:
+        return
+    current_level = list(rows)
+    for curr in path:
+        next_level = []
+        found = False
+        for obj in current_level:
+            if obj is None:
+                continue
+            if isinstance(obj, dict):
+                if curr in obj:
+                    found = True
+                    next_level.append(obj[curr])
+            elif isinstance(obj, list):
+                if curr.lower() in ("length", "size"):
+                    found = True
+                for item in obj:
+                    if isinstance(item, dict) and curr in item:
+                        found = True
+                        next_level.append(item[curr])
+        if not found:
+            raise EvalError(f"Unknown column '{curr}'")
+        current_level = next_level
+
+
+def _get_path_values(obj: Any, path: List[str]) -> List[Any]:
+    """
+    Traverses obj using path components. Returns list of leaf values encountered.
+    A missing key resolves to [None].
+    """
+    if obj is None:
+        return [None]
+    if not path:
+        return [obj]
+    curr = path[0]
+    rest = path[1:]
+
+    if isinstance(obj, dict):
+        if curr not in obj:
+            return [None]
+        val = obj[curr]
+        if not rest:
+            return [val]
+        return _get_path_values(val, rest)
+    elif isinstance(obj, list):
+        if len(path) == 1 and curr.lower() in ("length", "size") and not (obj and isinstance(obj[0], dict) and curr in obj[0]):
+            return [len(obj)]
+        res = []
+        for item in obj:
+            res.extend(_get_path_values(item, path))
+        return res
+    raise EvalError(f"Cannot traverse path '{curr}' on non-object {type(obj).__name__}")
+
+
+def _compare_values(a: Any, op: str, b: Any) -> bool:
+    if a is None or b is None:
+        if op == "=":
+            return a is b
+        if op == "!=":
+            return a is not b
+        return False
+
+    # Disallow cross-type comparison between numbers and non-numbers
+    a_is_num = isinstance(a, (int, float)) and not isinstance(a, bool)
+    b_is_num = isinstance(b, (int, float)) and not isinstance(b, bool)
+    if a_is_num != b_is_num:
+        raise EvalError(f"Type mismatch: cannot compare {type(a).__name__} with {type(b).__name__}")
+
+    # Booleans only support = and !=
+    if isinstance(a, bool) or isinstance(b, bool):
+        if not (isinstance(a, bool) and isinstance(b, bool)):
+            raise EvalError(f"Type mismatch: cannot compare boolean with {type(b).__name__}")
+        if op == "=":
+            return a == b
+        if op == "!=":
+            return a != b
+        raise EvalError(f"Unsupported operator '{op}' for booleans")
+
+    # Strings only support exact match
+    if isinstance(a, str) and isinstance(b, str):
+        if op == "=":
+            return a == b
+        if op == "!=":
+            return a != b
+        if op == "<":
+            return a < b
+        if op == "<=":
+            return a <= b
+        if op == ">":
+            return a > b
+        if op == ">=":
+            return a >= b
+
+    if a_is_num and b_is_num:
+        if op == "=":
+            return a == b
+        if op == "!=":
+            return a != b
+        if op == "<":
+            return a < b
+        if op == "<=":
+            return a <= b
+        if op == ">":
+            return a > b
+        if op == ">=":
+            return a >= b
+
+    raise EvalError(f"Unsupported comparison between {type(a).__name__} and {type(b).__name__}")
+
+
+def _get_cond_paths(c: Cond) -> List[List[str]]:
+    if isinstance(c, (Compare, In, IsNull, IsNotNull)):
+        return [c.path]
+    if isinstance(c, (And, Or)):
+        return _get_cond_paths(c.left) + _get_cond_paths(c.right)
+    if isinstance(c, Not):
+        return _get_cond_paths(c.inner)
+    return []
+
+
+def _flatten_and(c: Cond) -> List[Cond]:
+    if isinstance(c, And):
+        return _flatten_and(c.left) + _flatten_and(c.right)
+    return [c]
+
+
+def _is_item_cond(c: Cond, list_name: str) -> bool:
+    paths = _get_cond_paths(c)
+    if not paths:
+        return False
+    for p in paths:
+        if p[0] != list_name:
+            return False
+        if len(p) < 2:
+            return False
+        if len(p) == 2 and p[1] in ("length", "size"):
+            return False
+    return True
+
+
+def _eval_cond(cond: Cond, row: Any) -> bool:
+    if isinstance(cond, Or):
+        return _eval_cond(cond.left, row) or _eval_cond(cond.right, row)
+    if isinstance(cond, And):
+        conjuncts = _flatten_and(cond)
+        list_keys = [k for k, v in row.items() if isinstance(v, list)] if isinstance(row, dict) else []
+        handled_ids = set()
+        for lk in list_keys:
+            item_conds = [c for c in conjuncts if _is_item_cond(c, lk)]
+            if len(item_conds) > 1:
+                items = row[lk]
+                matched_item = False
+                for item in items:
+                    sub_env = {lk: [item]}
+                    if all(_eval_cond(c, sub_env) for c in item_conds):
+                        matched_item = True
+                        break
+                if not matched_item:
+                    return False
+                for c in item_conds:
+                    handled_ids.add(id(c))
+        for c in conjuncts:
+            if id(c) not in handled_ids:
+                if not _eval_cond(c, row):
+                    return False
+        return True
+    if isinstance(cond, Not):
+        return not _eval_cond(cond.inner, row)
+    if isinstance(cond, Compare):
+        vals = _get_path_values(row, cond.path)
+        return any(_compare_values(v, cond.op, cond.value) for v in vals)
+    if isinstance(cond, In):
+        vals = _get_path_values(row, cond.path)
+        for v in vals:
+            if v is not None:
+                for target in cond.values:
+                    if _compare_values(v, "=", target):
+                        return True
+        return False
+    if isinstance(cond, IsNull):
+        vals = _get_path_values(row, cond.path)
+        return any(v is None for v in vals)
+    if isinstance(cond, IsNotNull):
+        vals = _get_path_values(row, cond.path)
+        return any(v is not None for v in vals)
+    raise EvalError(f"Unknown condition type: {type(cond).__name__}")
+
+
+def _collect_aggregate_values(row: Any, agg_path: List[str], cond: Optional[Cond]) -> List[Any]:
+    """
+    Extracts values for an aggregate from a row.
+    If agg_path traverses a list of objects, only elements satisfying
+    element-level conditions in cond are accumulated.
+    """
+    # Check if agg_path starts with a list column
+    top_key = agg_path[0]
+    if isinstance(row, dict) and isinstance(row.get(top_key), list):
+        # List projection
+        items = row[top_key]
+        sub_path = agg_path[1:]
+        res = []
+        for item in items:
+            # If cond applies to this item, test item-level conditions
+            item_matches = True
+            if cond:
+                try:
+                    # Test if item satisfies cond directly
+                    item_matches = _eval_cond(cond, {top_key: [item]})
+                except EvalError:
+                    # Condition references fields outside this item
+                    item_matches = True
+            if item_matches:
+                res.extend(_get_path_values(item, sub_path))
+        return res
+    return _get_path_values(row, agg_path)
+
+
+def run_compute(expr: str, data: Any) -> Dict[str, Any]:
+    """
+    Safely parses and evaluates a query expression over data.
+    Returns: {"ok": bool, "value": number | None, "error": str | None}
+    """
+    if not isinstance(data, list):
+        if isinstance(data, dict):
+            data = [data]
+        else:
+            return {"ok": False, "value": None, "error": "Data must be a list of records"}
+
+    if not isinstance(expr, str) or len(expr) > 2000:
+        return {"ok": False, "value": None, "error": "Expression too long"}
+
+    try:
+        query = parse_expression(expr)
+    except ParseError as e:
+        err_msg = str(e)
+        if err_msg in ("Expression too long", "Expression nested too deeply"):
+            return {"ok": False, "value": None, "error": err_msg}
+        return {"ok": False, "value": None, "error": f"Parse error: {err_msg}"}
+    except Exception as e:
+        return {"ok": False, "value": None, "error": f"Parse error: {str(e)}"}
+
+    try:
+        agg_name = query.agg.name
+
+        # Empty data handling
+        if not data:
+            if agg_name == "count":
+                return {"ok": True, "value": 0, "error": None}
+            if agg_name == "sum":
+                return {"ok": True, "value": 0, "error": None}
+            if agg_name in ("avg", "min", "max"):
+                return {"ok": True, "value": None, "error": None}
+
+        # Validate all referenced paths against dataset
+        paths_to_validate = []
+        if query.agg.path:
+            paths_to_validate.append(query.agg.path)
+        if query.cond:
+            paths_to_validate.extend(_get_cond_paths(query.cond))
+        for p in paths_to_validate:
+            _validate_path(p, data)
+
+        # Filter matching rows
+        matching_rows = []
+        for row in data:
+            if query.cond is None or _eval_cond(query.cond, row):
+                matching_rows.append(row)
+
+        if agg_name == "count":
+            return {"ok": True, "value": len(matching_rows), "error": None}
+
+        # Gather values for numeric aggregates
+        agg_path = query.agg.path
+        if not agg_path:
+            return {"ok": False, "value": None, "error": f"Aggregate '{agg_name}' requires path"}
+
+        values = []
+        for r in matching_rows:
+            vals = _collect_aggregate_values(r, agg_path, query.cond)
+            for v in vals:
+                if v is not None:
+                    if not isinstance(v, (int, float)) or isinstance(v, bool):
+                        return {"ok": False, "value": None, "error": f"Non-numeric value in {agg_name}: {v}"}
+                    values.append(v)
+
+        if agg_name == "sum":
+            res = sum(values) if values else 0
+            return {"ok": True, "value": res, "error": None}
+        if agg_name == "avg":
+            if not values:
+                return {"ok": True, "value": None, "error": None}
+            return {"ok": True, "value": sum(values) / len(values), "error": None}
+        if agg_name == "min":
+            if not values:
+                return {"ok": True, "value": None, "error": None}
+            return {"ok": True, "value": min(values), "error": None}
+        if agg_name == "max":
+            if not values:
+                return {"ok": True, "value": None, "error": None}
+            return {"ok": True, "value": max(values), "error": None}
+
+        return {"ok": False, "value": None, "error": f"Unknown aggregate {agg_name}"}
+
+    except EvalError as e:
+        return {"ok": False, "value": None, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "value": None, "error": f"Evaluation error: {str(e)}"}
+
+
+# ---------------------------------------------------------------------------
+# Schema Card Generator
+# ---------------------------------------------------------------------------
+
+def generate_schema_card(data: Any) -> str:
+    """Generates byte-identical schema card for tabular data."""
+    if not isinstance(data, list) or not data:
+        return "Table: 0 rows\nColumns:"
+
+    n_rows = len(data)
+    lines = [f"Table: {n_rows} rows", "Columns:"]
+
+    def explore(obj: Any, prefix: str = "") -> List[str]:
+        paths = []
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                p = f"{prefix}.{k}" if prefix else k
+                if isinstance(v, dict):
+                    paths.extend(explore(v, p))
+                elif isinstance(v, list):
+                    list_col = f"{p}[]"
+                    paths.append(list_col)
+                    if v and isinstance(v[0], dict):
+                        paths.extend(explore(v[0], list_col))
+                else:
+                    paths.append(p)
+        return paths
+
+    cols = []
+    seen = set()
+    # Check first 50 rows to discover columns
+    for r in data[:50]:
+        for p in explore(r):
+            if p not in seen:
+                seen.add(p)
+                cols.append(p)
+
+    def get_single(r: Any, parts: List[str]) -> Any:
+        if r is None or not parts:
+            return r
+        curr = parts[0]
+        if curr.endswith("[]"):
+            curr = curr[:-2]
+        if isinstance(r, dict):
+            return get_single(r.get(curr), parts[1:])
+        return None
+
+    def get_values(r: Any, parts: List[str]) -> List[Any]:
+        if r is None or not parts:
+            return []
+        curr = parts[0]
+        rest = parts[1:]
+        if curr.endswith("[]"):
+            base = curr[:-2]
+            if isinstance(r, dict):
+                v = r.get(base)
+                if isinstance(v, list):
+                    res = []
+                    for item in v:
+                        res.extend(get_values(item, rest) if rest else [item])
+                    return res
+            return []
+        else:
+            if isinstance(r, dict):
+                val = r.get(curr)
+                if not rest:
+                    return [val] if val is not None else []
+                return get_values(val, rest)
+            return []
+
+    for col in cols:
+        if col.endswith("[]"):
+            base_parts = col[:-2].split(".")
+            lens = []
+            null_count = 0
+            for r in data:
+                v = get_single(r, base_parts)
+                if v is None:
+                    null_count += 1
+                elif isinstance(v, list):
+                    lens.append(len(v))
+                else:
+                    null_count += 1
+            min_l = min(lens) if lens else 0
+            max_l = max(lens) if lens else 0
+            type_str = f"list of {min_l}..{max_l}"
+            if null_count > 0:
+                type_str += f", nulls: {null_count}"
+            lines.append(f"- {col} ({type_str})")
+            continue
+
+        parts = col.split(".")
+        vals = []
+        for r in data:
+            vals.extend(get_values(r, parts))
+
+        # Check null count across top-level rows or list elements
+        if "[]" in col:
+            idx = col.index("[]")
+            list_parts = col[:idx].split(".")
+            sub_parts = col[idx + 3:].split(".") if idx + 3 < len(col) else []
+
+            null_count = 0
+            for r in data:
+                curr_objs = [r]
+                for p in list_parts:
+                    next_objs = []
+                    for obj in curr_objs:
+                        if isinstance(obj, dict) and p in obj:
+                            next_objs.append(obj[p])
+                    curr_objs = next_objs
+                for obj in curr_objs:
+                    if isinstance(obj, list):
+                        for item in obj:
+                            item_vals = get_values(item, sub_parts)
+                            if not item_vals or any(v is None for v in item_vals):
+                                null_count += 1
+        else:
+            null_count = 0
+            for r in data:
+                row_vals = get_values(r, parts)
+                if not row_vals or any(v is None for v in row_vals):
+                    null_count += 1
+
+        non_null_vals = [v for v in vals if v is not None]
+        if not non_null_vals:
+            col_type = "null"
+            desc = "null [all null]"
+        elif all(isinstance(v, bool) for v in non_null_vals):
+            col_type = "boolean"
+            distinct = sorted(list(set(non_null_vals)))
+            desc = "[" + ", ".join("true" if v else "false" for v in distinct) + "]"
+        elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in non_null_vals):
+            col_type = "number"
+            min_v = min(non_null_vals)
+            max_v = max(non_null_vals)
+            def _fmt(n: Any) -> str:
+                if isinstance(n, (int, float)):
+                    if n == int(n):
+                        return str(int(n))
+                return str(n)
+            seen_ex = set()
+            examples = []
+            for v in non_null_vals:
+                fmt_v = _fmt(v)
+                if fmt_v not in seen_ex:
+                    seen_ex.add(fmt_v)
+                    examples.append(fmt_v)
+                    if len(examples) == 3:
+                        break
+            desc = f"{_fmt(min_v)}..{_fmt(max_v)} [e.g. {', '.join(examples)}]"
+        else:
+            col_type = "string"
+            seen_ex = set()
+            distinct = []
+            for v in non_null_vals:
+                s = str(v)
+                if s not in seen_ex:
+                    seen_ex.add(s)
+                    distinct.append(s)
+            if len(distinct) <= 30:
+                sorted_d = sorted(distinct)
+                desc = json.dumps(sorted_d)
+            else:
+                examples = [json.dumps(s) for s in distinct[:3]]
+                desc = f"{len(distinct)} values [e.g. {', '.join(examples)}]"
+
+        type_desc = f"{col_type}, nulls: {null_count}" if null_count > 0 else col_type
+        lines.append(f"- {col} ({type_desc}): {desc}")
+
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Prompt Formatter & Answer Parser
+# ---------------------------------------------------------------------------
+
+def format_compute_prompt(question: str, data: Any, view: str = "schema") -> str:
+    """
+    Builds an LLM prompt for compute mode.
+    view: 'schema' (default, schema card) or 'full' (full JDogo AUTO data block).
+    """
+    q_str = question.strip() if question else ""
+    if view == "schema":
+        card = generate_schema_card(data)
+        return (
+            f"{COMPUTE_INSTRUCTION}\n\n"
+            f"Schema:\n{card}\n\n"
+            f"Question: {q_str}"
+        )
+    elif view == "full":
+        from .ai import format_query_prompt
+        # Full view uses the standard format prompt with instruction
+        full_data_prompt = format_query_prompt("", data, mode="auto")
+        # Strip trailing "Question: " if empty
+        data_block = full_data_prompt.split("\n\nQuestion:")[0].strip()
+        return (
+            f"{COMPUTE_INSTRUCTION}\n\n"
+            f"{data_block}\n\n"
+            f"Question: {q_str}"
+        )
+    raise ValueError(f"Unknown view: {view}. Expected 'schema' or 'full'.")
+
+
+def parse_compute_answer(text: Optional[str]) -> Optional[str]:
+    """
+    Extracts a compute query expression from model reply text.
+    Handles code fences, 'Expression:' labels, and trailing prose.
+    Returns None if no valid expression can be parsed.
+    """
+    if not text:
+        return None
+
+    cleaned = text.strip()
+
+    # 1. Strip markdown code fences if present
+    fence_m = re.search(r"```(?:[a-zA-Z0-9_]*\n)?(.*?)```", cleaned, re.DOTALL)
+    if fence_m:
+        cleaned = fence_m.group(1).strip()
+
+    # 2. Check line by line
+    for line in cleaned.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        # Strip leading label like "Expression:" or "Query:"
+        line = re.sub(r"(?i)^(?:expression|query|answer)\s*:\s*", "", line).strip()
+        # Strip trailing inline comments or explanation
+        # Try full line first
+        try:
+            parse_expression(line)
+            return line
+        except ParseError:
+            pass
+
+        # Try to match leading valid query prefix before trailing prose
+        # A query begins with count, sum, avg, min, max
+        m = re.search(r"(?i)\b(count(?:\s+where\s+.*)?|(?:sum|avg|min|max)\s*\(.*?\)(?:\s+where\s+.*)?)", line)
+        if m:
+            candidate = m.group(1).strip()
+            # If candidate ends with punctuation or closing parens from prose, trim from right
+            tokens_in_line = candidate.split()
+            for k in range(len(tokens_in_line), 0, -1):
+                sub_cand = " ".join(tokens_in_line[:k]).rstrip(" .;,-")
+                try:
+                    parse_expression(sub_cand)
+                    return sub_cand
+                except ParseError:
+                    continue
+
+    return None

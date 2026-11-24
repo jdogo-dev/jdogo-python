@@ -243,3 +243,10 @@ def format_query_prompt(
     return f"Data:\n{body}\n\nQuestion: {q_to_use if q_to_use else question}"
 
 
+
+from .compute import (
+    format_compute_prompt,
+    parse_compute_answer,
+    run_compute,
+    generate_schema_card,
+)
