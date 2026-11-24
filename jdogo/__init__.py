@@ -19,7 +19,8 @@ from .adapters import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_func
 from .ai import (
     get_system_prompt_header, wrap_tool_output, compress_context,
     STANDARD_JDOGO_SYSTEM_PROMPT, format_query_prompt, parse_grounded_answer,
-    is_count_question, ground
+    is_count_question, ground,
+    format_compute_prompt, parse_compute_answer, run_compute
 )
 from .middleware import jdogo_response, jdogo_flask_response, JDogoFastAPIMiddleware
 def cli_main():
@@ -99,6 +100,9 @@ __all__ = [
     "parse_grounded_answer",
     "is_count_question",
     "ground",
+    "format_compute_prompt",
+    "parse_compute_answer",
+    "run_compute",
     "jdogo_response",
     "jdogo_flask_response",
     "JDogoFastAPIMiddleware",
