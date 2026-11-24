@@ -5,10 +5,12 @@ Provides zero-shot system prompts, tool call wrappers, and LLM context utilities
 
 from typing import Any, Dict, List, Optional, Union
 import json
+import math
+import re
 from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode
-from .legible import encode_legible_keys, instruction_for, table_rows
+from .legible import encode_legible_keys, instruction_for, table_rows, layout_counted
 from .optimizer import estimate_tokens, calculate_savings, JDOGO_LLM_INSTRUCTION
 
 STANDARD_JDOGO_SYSTEM_PROMPT = """# FORMAT SPECIFICATION: JDOGO 2.1
@@ -21,6 +23,7 @@ To maximize bandwidth and token efficiency, structured data is communicated usin
 - Null values are represented as `~`.
 When responding with structured tabular datasets, emit strictly formatted JDogo without markdown fences unless specifically requested.
 """
+
 
 def get_system_prompt_header() -> str:
     """
@@ -138,3 +141,105 @@ def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str 
         body = compact_encode(extracted)
 
     return f"{get_system_prompt_header()}\n\n[CONTEXT DATA]:\n{body}"
+
+COUNT_Q = re.compile(r"\bhow\s+many\b|^\s*count\b|\b(?:total\s+)?number\s+of\s+\w+s\b", re.I)
+NOT_COUNT = re.compile(r"\b(?:phone|account|order|serial|tracking|reference|invoice|version|"
+                       r"street|house|room|seat|model|part|id)\s+number\b", re.I)
+ALREADY_LISTS = re.compile(r"\b(?:list|enumerate|which|ids?)\b", re.I)
+TRAILING = re.compile(r"\s*(?:respond|reply|answer)\s+with\s+only\b[^.?!]*[.?!]?\s*$", re.I)
+
+def is_count_question(q: str) -> bool:
+    """True when question asks for a count and does not already ask for a list/id."""
+    return bool(COUNT_Q.search(q)) and not NOT_COUNT.search(q) and not ALREADY_LISTS.search(q)
+
+def ground(q: str, id_col: str) -> str:
+    """Appends grounded ID enumeration instruction to question."""
+    q_clean = TRAILING.sub("", q).rstrip()
+    if not q_clean.endswith(("?", ".")):
+        q_clean += "?"
+    return (f"{q_clean} First list the {id_col} of every matching row, separated by commas. "
+            f"Then write a final line exactly: Count: <number>")
+
+def parse_grounded_answer(text: str) -> dict:
+    """
+    Parses a grounded count response.
+    Returns: {"count": int | None, "ids": list[str], "consistent": bool}
+    """
+    t = re.sub(r"[*`]", "", text or "")
+    m = list(re.finditer(r"\bcount\s*[:=]\s*(-?\d+)\b", t, re.I))
+    count = int(m[-1].group(1)) if m else None
+    head = t[: m[-1].start()] if m else t
+    head = re.sub(r"(?m)^\s*[A-Za-z][\w ]{0,40}:\s*", "", head)      # drop labels like "Matching IDs:"
+    ids = [s.strip() for s in re.split(r"[,\n]", head) if s.strip()]
+    ids = [s for s in ids if len(s) <= 64 and " " not in s.strip(" .:")]   # drop prose lines
+    return {"count": count, "ids": ids, "consistent": count is not None and count == len(set(ids))}
+
+def _find_id_column(data: Any, id_column: Optional[str] = None) -> Optional[str]:
+    """Finds or validates the top-level unique ID column for grounding."""
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        if id_column is not None:
+            raise ValueError(f"id_column '{id_column}' not found in data")
+        return None
+    cols = list(data[0].keys())
+    if id_column is not None:
+        if id_column not in cols:
+            raise ValueError(f"id_column '{id_column}' not found in data")
+        return id_column
+    for c in cols:
+        c_lower = c.lower()
+        if c_lower == "id" or c_lower.endswith("_id") or c.endswith("Id"):
+            vals = [row.get(c) for row in data]
+            if any(v is None or v == "" or (isinstance(v, float) and math.isnan(v)) for v in vals):
+                continue
+            str_vals = [str(v) for v in vals]
+            if len(set(str_vals)) == len(data):
+                return c
+    return None
+
+def format_query_prompt(
+    question: str,
+    data: Any,
+    mode: str = "auto",
+    grounded: bool = False,
+    id_column: Optional[str] = None,
+    ground_max_rows: int = 200,
+    plain_csv: bool = False
+) -> str:
+    """
+    Formats a prompt pairing data with a question.
+    When `grounded` is True, count questions on row tables <= ground_max_rows
+    with a verified ID column are rewritten to instruct the model to enumerate IDs.
+    Defaults to grounded=False (opt-in).
+    Passes original question when encoding legible keys to keep quoted columns intact.
+    """
+    # 1. Encode body (uses original question for legible key optimizations)
+    if mode in ("auto", "legible"):
+        body = encode_legible_keys(data, question) if isinstance(data, (list, dict)) else str(data)
+    elif mode == "typed":
+        body = typed_encode(data) if isinstance(data, (list, dict)) else str(data)
+    elif mode == "doc":
+        body = doc_encode(data) if isinstance(data, (list, dict)) else str(data)
+    else:
+        body = compact_encode(data) if isinstance(data, (list, dict)) else str(data)
+
+    rows = table_rows(body)
+
+    # 2. Check grounding eligibility
+    q_to_use = question.strip() if question else ""
+    if grounded and is_count_question(q_to_use) and 0 < rows <= ground_max_rows:
+        chosen_id = _find_id_column(data, id_column)
+        if chosen_id is not None:
+            q_to_use = ground(q_to_use, chosen_id)
+    elif id_column is not None and isinstance(data, list) and data and isinstance(data[0], dict):
+        if id_column not in data[0]:
+            raise ValueError(f"id_column '{id_column}' not found in data")
+
+    # 3. Layout prompt with byte-identical data block
+    if mode in ("auto", "legible"):
+        from .legible import is_plain_table
+        if plain_csv and is_plain_table(body):
+            return "Data:\n" + body[1:] + "\n\nQuestion: " + (q_to_use if q_to_use else question)
+        return layout_counted(instruction_for(body), body, q_to_use if q_to_use else question)
+    return f"Data:\n{body}\n\nQuestion: {q_to_use if q_to_use else question}"
+
+
