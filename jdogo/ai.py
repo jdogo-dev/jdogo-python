@@ -249,4 +249,8 @@ from .compute import (
     parse_compute_answer,
     run_compute,
     generate_schema_card,
+    COMPUTE_INSTRUCTION,
+    COMPUTE_ROUTING_INSTRUCTION,
+    is_need_rows,
 )
+

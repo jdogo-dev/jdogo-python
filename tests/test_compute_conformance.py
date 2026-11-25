@@ -47,5 +47,43 @@ class TestComputeConformance(unittest.TestCase):
                     actual_expr = parse_compute_answer(text)
                     self.assertEqual(actual_expr, exp_expr, f"[{name}] Answer parsing mismatch on '{text}'")
 
+    def test_instruction_cross_language_byte_identity(self):
+        import subprocess
+        import re
+        from jdogo.compute import COMPUTE_ROUTING_INSTRUCTION as py_inst, is_need_rows
+        
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        # TypeScript check
+        ts_inst = subprocess.check_output(
+            ["node", "-e", "const { COMPUTE_ROUTING_INSTRUCTION } = require('./sdk/typescript/dist'); process.stdout.write(COMPUTE_ROUTING_INSTRUCTION);"],
+            cwd=repo_root,
+            text=True
+        )
+        self.assertEqual(py_inst, ts_inst, "Python and TypeScript COMPUTE_ROUTING_INSTRUCTION must be byte-identical")
+
+        # Java check
+        java_path = os.path.join(
+            repo_root,
+            "jdogo-ai", "jdogo-optimizer", "src", "main", "java", "com", "jdogo", "ai", "compute", "JDogoCompute.java"
+        )
+        with open(java_path, "r", encoding="utf-8") as f:
+            java_src = f.read()
+        m = re.search(r'public static final String COMPUTE_ROUTING_INSTRUCTION =\s*(.*?);', java_src, re.DOTALL)
+        self.assertIsNotNone(m, "Java COMPUTE_ROUTING_INSTRUCTION not found")
+        java_literals = m.group(1).split('+')
+        java_inst = ''.join(json.loads(lit.strip()) for lit in java_literals)
+        self.assertEqual(py_inst, java_inst, "Python and Java COMPUTE_ROUTING_INSTRUCTION must be byte-identical")
+
+    def test_is_need_rows(self):
+        from jdogo.compute import is_need_rows
+        self.assertTrue(is_need_rows("NEED_ROWS"))
+        self.assertTrue(is_need_rows("NEED_ROWS."))
+        self.assertTrue(is_need_rows("`NEED_ROWS`"))
+        self.assertTrue(is_need_rows("The answer is NEED_ROWS for this dataset"))
+        self.assertTrue(is_need_rows("need_rows"))
+        self.assertFalse(is_need_rows("count where status = 'ACTIVE'"))
+        self.assertFalse(is_need_rows(None))
+        self.assertFalse(is_need_rows(""))
+
 if __name__ == "__main__":
     unittest.main()

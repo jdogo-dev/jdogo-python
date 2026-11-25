@@ -20,6 +20,27 @@ COMPUTE_INSTRUCTION = (
     "Answer with one line: the expression only."
 )
 
+COMPUTE_ROUTING_INSTRUCTION = (
+    "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n"
+    "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
+    "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
+    "Examples:\n"
+    '  count where status = "SHIPPED"\n'
+    '  sum(amount) where customer.city = "Berlin"\n'
+    "  count where items.length >= 3\n"
+    "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n"
+    "Answer with one line: the expression only, or NEED_ROWS."
+)
+
+_NEED_ROWS_RE = re.compile(r"\bNEED_ROWS\b", re.IGNORECASE)
+
+def is_need_rows(text: Optional[str]) -> bool:
+    """Returns True if the text indicates a NEED_ROWS routing response."""
+    if not text or not isinstance(text, str):
+        return False
+    return bool(_NEED_ROWS_RE.search(text))
+
+
 class ParseError(Exception):
     """Raised when an expression violates the compute grammar."""
     pass
@@ -888,7 +909,9 @@ def format_compute_prompt(question: str, data: Any, view: str = "schema") -> str
 def parse_compute_answer(text: Optional[str]) -> Optional[str]:
     """
     Extracts a compute query expression from model reply text.
-    Handles code fences, 'Expression:' labels, and trailing prose.
+    Accepts only if one whole line parses completely, after stripping
+    code fences, leading label ('Expression:', 'Query:', 'Answer:'),
+    surrounding backticks, and trailing period.
     Returns None if no valid expression can be parsed.
     """
     if not text:
@@ -906,29 +929,24 @@ def parse_compute_answer(text: Optional[str]) -> Optional[str]:
         line = line.strip()
         if not line:
             continue
-        # Strip leading label like "Expression:" or "Query:"
+        # Strip leading label like "Expression:", "Query:", or "Answer:"
         line = re.sub(r"(?i)^(?:expression|query|answer)\s*:\s*", "", line).strip()
-        # Strip trailing inline comments or explanation
-        # Try full line first
+        # Strip surrounding backticks if present
+        if line.startswith("`") and line.endswith("`") and len(line) >= 2:
+            line = line[1:-1].strip()
+        # Strip trailing period if present
+        if line.endswith("."):
+            line = line[:-1].strip()
+        if line.startswith("`") and line.endswith("`") and len(line) >= 2:
+            line = line[1:-1].strip()
+
+        if not line:
+            continue
+
         try:
             parse_expression(line)
             return line
         except ParseError:
             pass
-
-        # Try to match leading valid query prefix before trailing prose
-        # A query begins with count, sum, avg, min, max
-        m = re.search(r"(?i)\b(count(?:\s+where\s+.*)?|(?:sum|avg|min|max)\s*\(.*?\)(?:\s+where\s+.*)?)", line)
-        if m:
-            candidate = m.group(1).strip()
-            # If candidate ends with punctuation or closing parens from prose, trim from right
-            tokens_in_line = candidate.split()
-            for k in range(len(tokens_in_line), 0, -1):
-                sub_cand = " ".join(tokens_in_line[:k]).rstrip(" .;,-")
-                try:
-                    parse_expression(sub_cand)
-                    return sub_cand
-                except ParseError:
-                    continue
 
     return None
