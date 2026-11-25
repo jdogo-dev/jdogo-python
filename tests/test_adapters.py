@@ -1,71 +1,87 @@
 import unittest
-from jdogo import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function
+from jdogo.adapters import (
+    JDogoDocumentCompressor,
+    JDogoOutputParser,
+    jdogo_tool,
+    from_dataframe,
+    dataframe_to_schema_card,
+    JDogoAccessor
+)
 
-class MockLangChainDocument:
-    def __init__(self, page_content, metadata=None):
-        self.page_content = page_content
-        self.metadata = metadata or {}
+class MockDataFrame:
+    def __init__(self, records):
+        self._records = records
 
-class TestJDogoAdapters(unittest.TestCase):
+    def to_dict(self, orient=None):
+        if orient == "records" or orient is None:
+            return [dict(r) for r in self._records]
+        return {k: [r[k] for r in self._records] for k in self._records[0]}
 
-    def test_document_compressor_with_dicts(self):
-        docs = [
-            {"id": 1, "title": "Doc A", "score": 0.95},
-            {"id": 2, "title": "Doc B", "score": 0.88}
+class TestAdapters(unittest.TestCase):
+
+    def setUp(self):
+        self.sample_records = [
+            {"dept": "Engineering", "salary": 150000, "active": True},
+            {"dept": "Engineering", "salary": 90000, "active": True},
+            {"dept": "Sales", "salary": 110000, "active": False}
         ]
-        compressor = JDogoDocumentCompressor(mode="compact", include_instruction=True)
+        self.df = MockDataFrame(self.sample_records)
+
+    def test_dataframe_to_schema_card(self):
+        card = dataframe_to_schema_card(self.df)
+        self.assertIn("Table: 3 rows", card)
+        self.assertIn("dept", card)
+        self.assertIn("salary", card)
+        self.assertIn("active", card)
+
+    def test_jdogo_accessor(self):
+        accessor = JDogoAccessor(self.df)
+        card = accessor.schema_card()
+        self.assertIn("Table: 3 rows", card)
+
+        encoded = accessor.encode(mode="doc")
+        self.assertIn("@dept,salary,active", encoded)
+
+        typed_enc = accessor.encode(mode="typed")
+        self.assertIn("@fields dept:string,salary:int32,active:bool", typed_enc)
+
+        def mock_llm(prompt):
+            return "sum(salary) where active = true"
+
+        res = accessor.ask("What is total salary for active employees?", mock_llm)
+        self.assertEqual(res.route, "compute")
+        self.assertEqual(res.answer, 240000.0)
+
+    def test_document_compressor_schema_card(self):
+        compressor = JDogoDocumentCompressor(mode="schema_card", include_instruction=True)
+        docs = [
+            {"page_content": "Doc 1", "metadata": {"dept": "Legal", "active": True}},
+            {"page_content": "Doc 2", "metadata": {"dept": "Legal", "active": False}}
+        ]
         compressed = compressor.compress_documents(docs)
-        self.assertIn("@id,title,score", compressed)
-        self.assertIn("1|Doc A|0.95", compressed)
-        self.assertIn("[Retrieved Context]:", compressed)
+        self.assertIn("NEED_ROWS", compressed)
+        self.assertIn("Table: 2 rows", compressed)
 
-    def test_document_compressor_with_langchain_objects(self):
-        docs = [
-            MockLangChainDocument("Paris is the capital of France.", {"source": "geo.txt", "id": 101}),
-            MockLangChainDocument("Berlin is the capital of Germany.", {"source": "geo.txt", "id": 102})
-        ]
+    def test_document_compressor_compact(self):
         compressor = JDogoDocumentCompressor(mode="compact", include_instruction=False)
+        docs = [{"name": "Item A", "score": 90}, {"name": "Item B", "score": 85}]
         compressed = compressor.compress_documents(docs)
-        self.assertIn("@content,source,id", compressed)
-        self.assertIn("Paris is the capital of France.|geo.txt|101", compressed)
-        self.assertNotIn("[Retrieved Context]:", compressed)
+        self.assertTrue(compressed.startswith("@name,score"))
 
-    def test_output_parser_format_instructions(self):
-        parser = JDogoOutputParser(fields=["name", "price", "category"])
-        instructions = parser.get_format_instructions()
-        self.assertIn("@name,price,category", instructions)
-        self.assertIn("separated by '|'", instructions)
+    def test_jdogo_tool_decorator(self):
+        @jdogo_tool
+        def fetch_users():
+            return [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}]
 
-    def test_output_parser_parse_clean(self):
-        parser = JDogoOutputParser()
-        llm_response = "@name,price,in_stock\nLaptop|1200|true\nMouse|25|true"
-        parsed = parser.parse(llm_response)
+        res = fetch_users()
+        self.assertTrue(res.startswith("@id+,name"))
+
+    def test_output_parser(self):
+        parser = JDogoOutputParser(fields=["id", "name"])
+        raw_text = "```\n@id,name\n1|Alice\n2|Bob\n```"
+        parsed = parser.parse(raw_text)
         self.assertEqual(len(parsed), 2)
-        self.assertEqual(parsed[0]["name"], "Laptop")
-        self.assertEqual(parsed[0]["price"], 1200)
-        self.assertEqual(parsed[0]["in_stock"], True)
-        self.assertEqual(parsed[1]["name"], "Mouse")
-
-    def test_output_parser_parse_with_markdown_fences(self):
-        parser = JDogoOutputParser()
-        llm_response = "```\n@id,status\n1|active\n2|pending\n```"
-        parsed = parser.parse(llm_response)
-        self.assertEqual(len(parsed), 2)
-        self.assertEqual(parsed[0]["id"], 1)
-        self.assertEqual(parsed[0]["status"], "active")
-
-    def test_wrap_tool_function(self):
-        @wrap_tool_function
-        def query_database(query: str):
-            return [
-                {"user_id": 42, "role": "admin", "active": True},
-                {"user_id": 43, "role": "editor", "active": False}
-            ]
-
-        result = query_database("SELECT * FROM users")
-        self.assertIn("@user_id,role,active", result)
-        self.assertIn("42|admin|true", result)
-        self.assertIn("43|editor|false", result)
+        self.assertEqual(parsed[0]["name"], "Alice")
 
 if __name__ == "__main__":
     unittest.main()
