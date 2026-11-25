@@ -246,12 +246,14 @@ def format_query_prompt(
 
 from .compute import (
     format_compute_prompt,
+    format_routing_prompt,
     parse_compute_answer,
     run_compute,
     generate_schema_card,
     COMPUTE_INSTRUCTION,
     COMPUTE_ROUTING_INSTRUCTION,
     is_need_rows,
+    is_group_by_query,
 )
 
 
@@ -350,6 +352,7 @@ def ask(
     fallback_enabled: bool = True,
     mode: str = "auto",
     grounded: bool = False,
+    allow_group_by: bool = False,
 ) -> AskResult:
     """
     High-level query entrypoint for tabular data:
@@ -362,7 +365,7 @@ def ask(
     q_clean = question.strip() if question else ""
 
     # Step 1: Routing prompt with schema card
-    routing_prompt = format_compute_prompt(q_clean, data, view="schema")
+    routing_prompt = format_routing_prompt(q_clean, data)
     resp_1 = llm(routing_prompt)
     reply_1, tokens_1 = _unpack_llm_response(resp_1)
 
@@ -395,19 +398,22 @@ def ask(
     # Check for valid compute expression
     expr = parse_compute_answer(reply_1)
     if expr is not None:
-        comp_res = run_compute(expr, data)
-        if comp_res.get("ok"):
-            return AskResult(
-                answer=comp_res.get("value"),
-                route="compute",
-                expression=expr,
-                tokens=tokens_1,
-                fallback_used=False,
-                fallback_reason=None,
-                raw_reply=reply_1,
-            )
-        # Execution failed on data
-        fallback_reason = "execution_error"
+        if not allow_group_by and is_group_by_query(expr):
+            fallback_reason = "group_by_disabled"
+        else:
+            comp_res = run_compute(expr, data)
+            if comp_res.get("ok"):
+                return AskResult(
+                    answer=comp_res.get("value"),
+                    route="compute",
+                    expression=expr,
+                    tokens=tokens_1,
+                    fallback_used=False,
+                    fallback_reason=None,
+                    raw_reply=reply_1,
+                )
+            # Execution failed on data
+            fallback_reason = "execution_error"
     else:
         fallback_reason = "unparseable"
 

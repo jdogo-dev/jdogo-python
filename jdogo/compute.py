@@ -10,27 +10,26 @@ import json
 import re
 
 COMPUTE_INSTRUCTION = (
-    "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n"
+    "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | [top|bottom] group by col with count|sum(col)|avg(col).\n"
     "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
     "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
     "Examples:\n"
     '  count where status = "SHIPPED"\n'
-    '  count distinct(department)\n'
-    '  group by department with count where active = false\n'
-    '  sum(amount) where customer.city = "Berlin"\n'
+    '  count distinct(city)\n'
+    '  group by team with sum(points)\n'
+    '  count where items.length >= 3\n'
     "Answer with one line: the expression only."
 )
 
 COMPUTE_ROUTING_INSTRUCTION = (
-    "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n"
+    "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col).\n"
     "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
     "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
     "Examples:\n"
     '  count where status = "SHIPPED"\n'
-    '  count distinct(department)\n'
-    '  group by department with count where active = false\n'
-    '  sum(amount) where customer.city = "Berlin"\n'
-    "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as percentage/ratios or row arithmetic like price * qty), answer: NEED_ROWS.\n"
+    '  count distinct(city)\n'
+    '  count where items.length >= 3\n'
+    "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n"
     "Answer with one line: the expression only, or NEED_ROWS."
 )
 
@@ -278,15 +277,22 @@ class Parser:
         self.pos += 1
         return tok
 
+    def consume_ident(self) -> Tuple[str, Any, int]:
+        tok = self.current()
+        if tok[0] == "IDENT" or tok[0] in ("GROUP", "BY", "TOP", "BOTTOM", "WITH", "DISTINCT"):
+            self.pos += 1
+            return tok
+        raise ParseError(f"Expected identifier but got {tok[0]} at pos {tok[2]}")
+
     def parse_path(self) -> List[str]:
-        tok = self.consume("IDENT")
+        tok = self.consume_ident()
         if self.peek_type() == "LBRACKET":
             self.consume("LBRACKET")
             self.consume("RBRACKET")
         parts = [tok[1]]
         while self.peek_type() == "DOT":
             self.consume("DOT")
-            sub = self.consume("IDENT")
+            sub = self.consume_ident()
             if self.peek_type() == "LBRACKET":
                 self.consume("LBRACKET")
                 self.consume("RBRACKET")
@@ -441,6 +447,17 @@ def parse_expression(expr_str: str) -> Query:
     tokens = tokenize(expr_str)
     parser = Parser(tokens)
     return parser.parse_query()
+
+
+def is_group_by_query(expr_str: Optional[str]) -> bool:
+    """Returns True if the expression parses as a group-by query."""
+    if not expr_str or not isinstance(expr_str, str):
+        return False
+    try:
+        q = parse_expression(expr_str)
+        return isinstance(q.agg, GroupBy)
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -779,9 +796,16 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
                 return {"ok": True, "value": None, "error": None}
 
             if query.agg.order == "top":
-                group_scores.sort(key=lambda item: (-item[0], item[1]))
+                group_scores.sort(key=lambda item: -item[0])
             else:
-                group_scores.sort(key=lambda item: (item[0], item[1]))
+                group_scores.sort(key=lambda item: item[0])
+
+            winning_score = group_scores[0][0]
+            tied = [item for item in group_scores if abs(item[0] - winning_score) < 1e-9]
+            if len(tied) > 1:
+                tied_sorted = sorted(tied, key=lambda item: item[1])
+                tied_keys_str = ", ".join(str(item[2]) for item in tied_sorted)
+                return {"ok": False, "value": None, "error": f"Tie between groups: {tied_keys_str}"}
 
             return {"ok": True, "value": group_scores[0][2], "error": None}
 
@@ -1027,15 +1051,28 @@ def format_compute_prompt(question: str, data: Any, view: str = "schema") -> str
     raise ValueError(f"Unknown view: {view}. Expected 'schema' or 'full'.")
 
 
+def format_routing_prompt(question: str, data: Any) -> str:
+    """
+    Builds the standardized routing prompt with schema card.
+    Matches the exact prompt tested in E7.
+    """
+    q_str = question.strip() if question else ""
+    card = generate_schema_card(data)
+    return f"{COMPUTE_ROUTING_INSTRUCTION}\n\n{card}\n\nQuestion: {q_str}"
+
+
 def parse_compute_answer(text: Optional[str]) -> Optional[str]:
     """
     Extracts a compute query expression from model reply text.
     Accepts only if one whole line parses completely, after stripping
     code fences, leading label ('Expression:', 'Query:', 'Answer:'),
     surrounding backticks, and trailing period.
-    Returns None if no valid expression can be parsed.
+    Returns None if text contains NEED_ROWS or if no valid expression can be parsed.
     """
     if not text:
+        return None
+
+    if is_need_rows(text):
         return None
 
     cleaned = text.strip()

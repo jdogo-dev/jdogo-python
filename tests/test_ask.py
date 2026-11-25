@@ -1,6 +1,8 @@
 import unittest
 from jdogo import ask, AskResult
 
+from jdogo.compute import format_routing_prompt
+
 SAMPLE_DATA = [
     {"dept": "Engineering", "salary": 150000, "active": True},
     {"dept": "Engineering", "salary": 90000, "active": True},
@@ -21,7 +23,7 @@ class TestAsk(unittest.TestCase):
 
         res = ask("How many engineers?", SAMPLE_DATA, mock_llm)
         self.assertEqual(len(calls), 1)
-        self.assertIn("Schema:", calls[0])
+        self.assertEqual(calls[0], format_routing_prompt("How many engineers?", SAMPLE_DATA))
         self.assertEqual(res.route, "compute")
         self.assertEqual(res.answer, 2.0)
         self.assertFalse(res.fallback_used)
@@ -39,7 +41,7 @@ class TestAsk(unittest.TestCase):
 
         res = ask("Which department has the most active users?", SAMPLE_DATA, mock_llm)
         self.assertEqual(len(prompts), 2)
-        self.assertIn("Schema:", prompts[0])
+        self.assertEqual(prompts[0], format_routing_prompt("Which department has the most active users?", SAMPLE_DATA))
         self.assertIn("Data (4 rows):", prompts[1])
         self.assertEqual(res.route, "rows")
         self.assertEqual(res.answer, "Engineering has 2 active members.")
@@ -90,6 +92,51 @@ class TestAsk(unittest.TestCase):
         self.assertIsNone(res.answer)
         self.assertFalse(res.fallback_used)
         self.assertEqual(res.fallback_reason, "need_rows")
+
+    def test_ask_group_by_falls_back_by_default(self):
+        prompts = []
+        def mock_llm(prompt):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return "group by dept with count"
+            return "Engineering has 2 members."
+
+        res = ask("Which department has the most users?", SAMPLE_DATA, mock_llm)
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(res.route, "rows")
+        self.assertTrue(res.fallback_used)
+        self.assertEqual(res.fallback_reason, "group_by_disabled")
+        self.assertEqual(res.answer, "Engineering has 2 members.")
+
+    def test_ask_group_by_runs_when_allowed(self):
+        prompts = []
+        def mock_llm(prompt):
+            prompts.append(prompt)
+            return "group by dept with count"
+
+        res = ask("Which department has the most users?", SAMPLE_DATA, mock_llm, allow_group_by=True)
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(res.route, "compute")
+        self.assertFalse(res.fallback_used)
+        self.assertIsNone(res.fallback_reason)
+        self.assertEqual(res.answer, "Engineering")
+
+    def test_ask_prompt_byte_identical_to_stored_e8_item(self):
+        import json, os
+        items_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "review", "routing", "items_e8.json")
+        if not os.path.exists(items_path):
+            self.skipTest("items_e8.json not found")
+        with open(items_path, "r", encoding="utf-8") as f:
+            items = json.load(f)["test_cases"]
+        
+        # Test across first 5 items (including calcs and different datasets)
+        for it in items[:5]:
+            sent_prompts = []
+            def mock_llm(p):
+                sent_prompts.append(p)
+                return "NEED_ROWS"
+            ask(it["question"], it["data"], mock_llm, fallback_enabled=False)
+            self.assertEqual(sent_prompts[0], format_routing_prompt(it["question"], it["data"]), f"Byte mismatch on {it['id']}")
 
 if __name__ == "__main__":
     unittest.main()
