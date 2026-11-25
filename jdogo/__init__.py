@@ -15,7 +15,10 @@ from . import doc
 from . import legible
 from .legible import encode_legible_keys, encode_legible_keys_dense, instruction_for, format_prompt, is_plain_table
 from .optimizer import estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call, JDOGO_LLM_INSTRUCTION
-from .adapters import JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function, jdogo_tool, from_dataframe, to_dataframe
+from .adapters import (
+    JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function, jdogo_tool,
+    from_dataframe, to_dataframe, dataframe_to_schema_card, JDogoAccessor, register_pandas_accessor
+)
 from .ai import (
     get_system_prompt_header, wrap_tool_output, compress_context,
     STANDARD_JDOGO_SYSTEM_PROMPT, format_query_prompt, parse_grounded_answer,

@@ -9,11 +9,12 @@ from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode
 from .optimizer import JDOGO_LLM_INSTRUCTION, estimate_tokens
+from .compute import generate_schema_card, COMPUTE_ROUTING_INSTRUCTION
 
 class JDogoDocumentCompressor:
     """
-    Compresses retrieved RAG document lists into an ultra-compact tabular JDogo representation.
-    Reduces prompt context overhead by 40-70% compared to raw JSON or text blocks.
+    Compresses retrieved RAG document lists into an ultra-compact tabular JDogo representation
+    or a hoisted Schema Card. Reduces prompt context overhead by 40-90% compared to raw JSON.
     """
 
     def __init__(self, mode: str = "compact", include_instruction: bool = True):
@@ -36,7 +37,12 @@ class JDogoDocumentCompressor:
             else:
                 extracted.append({"value": str(doc)})
 
-        if self.mode == "compact":
+        if self.mode == "schema_card":
+            card = generate_schema_card(extracted)
+            if self.include_instruction:
+                return f"{COMPUTE_ROUTING_INSTRUCTION}\n\n[Retrieved Schema Card]:\n{card}"
+            return card
+        elif self.mode == "compact":
             payload = compact_encode(extracted)
         elif self.mode == "typed":
             payload = typed_encode(extracted)
@@ -172,3 +178,52 @@ def to_dataframe(text: str, library: str = "pandas") -> Any:
         return pl.DataFrame(rows)
     import pandas as pd
     return pd.DataFrame(rows)
+
+def dataframe_to_schema_card(df: Any) -> str:
+    """Generates a hoisted JDogo Schema Card directly from a Pandas, Polars, or Arrow DataFrame."""
+    if hasattr(df, "to_dict"):
+        try:
+            records = df.to_dict(orient="records")
+        except TypeError:
+            records = df.to_dict()
+    elif hasattr(df, "to_dicts"):
+        records = df.to_dicts()
+    else:
+        raise ValueError("Expected a DataFrame with .to_dict() or .to_dicts() method")
+    return generate_schema_card(records)
+
+class JDogoAccessor:
+    """Pandas DataFrame extension accessor providing .jdogo namespace."""
+    def __init__(self, pandas_obj: Any):
+        self._obj = pandas_obj
+
+    def encode(self, mode: str = "doc") -> str:
+        if mode == "compact":
+            records = self._obj.to_dict(orient="records")
+            return compact_encode(records)
+        elif mode == "typed":
+            records = self._obj.to_dict(orient="records")
+            return typed_encode(records)
+        return from_dataframe(self._obj)
+
+    def schema_card(self) -> str:
+        return dataframe_to_schema_card(self._obj)
+
+    def ask(self, question: str, llm: Any, **kwargs: Any) -> Any:
+        from .ai import ask as compute_ask
+        records = self._obj.to_dict(orient="records")
+        return compute_ask(question, records, llm, **kwargs)
+
+def register_pandas_accessor() -> bool:
+    """Registers the 'jdogo' accessor with pandas if pandas is installed."""
+    try:
+        import pandas as pd
+        if not hasattr(pd.DataFrame, "jdogo"):
+            pd.api.extensions.register_dataframe_accessor("jdogo")(JDogoAccessor)
+        return True
+    except (ImportError, Exception):
+        return False
+
+# Attempt automatic registration if pandas is already imported
+register_pandas_accessor()
+

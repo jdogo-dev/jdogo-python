@@ -317,14 +317,55 @@ class Parser:
 
     def parse_query(self) -> Query:
         tok = self.current()
-        if tok[0] in ("GROUP", "TOP", "BOTTOM"):
-            agg = self.parse_group_by()
+        order = "top"
+        has_order = False
+        if tok[0] in ("TOP", "BOTTOM"):
+            order_tok = self.consume()
+            order = order_tok[1].lower()
+            has_order = True
+            if self.peek_type() == "NUMBER":
+                num_tok = self.consume()
+                if num_tok[1] != 1:
+                    raise ParseError(f"group by only supports top/bottom 1; got {num_tok[1]}")
+
+        tok = self.current()
+        cond = None
+        if tok[0] == "GROUP":
+            self.consume("GROUP")
+            self.consume("BY")
+            group_path = self.parse_path()
+            self.consume("WITH")
+            sub_agg = self.parse_agg()
+            if sub_agg.name not in ("count", "sum", "avg"):
+                raise ParseError(f"group by only supports count, sum, avg; got {sub_agg.name}")
+            if self.peek_type() == "WHERE":
+                self.consume("WHERE")
+                cond = self.parse_cond()
+            agg = GroupBy(group_path, sub_agg, order)
         else:
             agg = self.parse_agg()
-        cond = None
-        if self.peek_type() == "WHERE":
-            self.consume("WHERE")
-            cond = self.parse_cond()
+            if self.peek_type() == "WHERE":
+                self.consume("WHERE")
+                cond = self.parse_cond()
+            if self.peek_type() == "GROUP":
+                self.consume("GROUP")
+                self.consume("BY")
+                group_path = self.parse_path()
+                if self.peek_type() == "WITH":
+                    self.consume("WITH")
+                    sub_agg = self.parse_agg()
+                else:
+                    sub_agg = agg
+                if sub_agg.name not in ("count", "sum", "avg"):
+                    raise ParseError(f"group by only supports count, sum, avg; got {sub_agg.name}")
+                if self.peek_type() == "WHERE":
+                    self.consume("WHERE")
+                    c2 = self.parse_cond()
+                    cond = And(cond, c2) if cond else c2
+                agg = GroupBy(group_path, sub_agg, order)
+            elif has_order:
+                raise ParseError(f"{order} only supported with group by")
+
         if self.peek_type() != "EOF":
             tok = self.current()
             raise ParseError(f"Unexpected token {tok[0]} after query at pos {tok[2]}")
@@ -334,6 +375,10 @@ class Parser:
         order = "top"
         if self.peek_type() in ("TOP", "BOTTOM"):
             order = self.consume()[1].lower()
+            if self.peek_type() == "NUMBER":
+                num_tok = self.consume()
+                if num_tok[1] != 1:
+                    raise ParseError(f"group by only supports top/bottom 1; got {num_tok[1]}")
         self.consume("GROUP")
         self.consume("BY")
         group_path = self.parse_path()
