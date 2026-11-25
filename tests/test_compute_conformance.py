@@ -30,8 +30,10 @@ class TestComputeConformance(unittest.TestCase):
                     if exp["ok"]:
                         if exp["value"] is None:
                             self.assertIsNone(res["value"], f"[{name}] value mismatch on {expr}")
-                        else:
+                        elif isinstance(exp["value"], (int, float)):
                             self.assertAlmostEqual(res["value"], exp["value"], places=5, msg=f"[{name}] value mismatch on {expr}")
+                        else:
+                            self.assertEqual(res["value"], exp["value"], f"[{name}] value mismatch on {expr}")
                     else:
                         self.assertIsNotNone(res["error"], f"[{name}] expected error on {expr}")
                         if exp.get("error_contains"):
