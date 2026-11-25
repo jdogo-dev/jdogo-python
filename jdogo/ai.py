@@ -3,7 +3,7 @@ JDogo AI Prompt & Context Integration Module.
 Provides zero-shot system prompts, tool call wrappers, and LLM context utilities.
 """
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union, Tuple, Callable
 import json
 import math
 import re
@@ -253,4 +253,186 @@ from .compute import (
     COMPUTE_ROUTING_INSTRUCTION,
     is_need_rows,
 )
+
+
+class AskResult:
+    """
+    Structured outcome of JDogo's ask(question, data, llm) pipeline.
+    """
+    def __init__(
+        self,
+        answer: Any,
+        route: str,
+        expression: Optional[str] = None,
+        tokens: Optional[Dict[str, int]] = None,
+        fallback_used: bool = False,
+        fallback_reason: Optional[str] = None,
+        raw_reply: Optional[str] = None,
+    ):
+        self.answer = answer
+        self.route = route  # "compute" or "rows"
+        self.expression = expression
+        self.tokens = tokens
+        self.fallback_used = fallback_used
+        self.fallback_reason = fallback_reason
+        self.raw_reply = raw_reply
+
+    def __repr__(self) -> str:
+        return (
+            f"AskResult(answer={self.answer!r}, route={self.route!r}, "
+            f"expression={self.expression!r}, fallback_used={self.fallback_used})"
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "answer": self.answer,
+            "route": self.route,
+            "expression": self.expression,
+            "tokens": self.tokens,
+            "fallback_used": self.fallback_used,
+            "fallback_reason": self.fallback_reason,
+            "raw_reply": self.raw_reply,
+        }
+
+
+def _unpack_llm_response(resp: Any) -> Tuple[str, Optional[Dict[str, int]]]:
+    if resp is None:
+        return "", None
+    if isinstance(resp, str):
+        return resp.strip(), None
+    content = ""
+    tokens = None
+    if isinstance(resp, dict):
+        content = str(resp.get("content", resp.get("text", resp.get("answer", "")))).strip()
+        raw_tok = resp.get("tokens", resp.get("usage"))
+        if isinstance(raw_tok, dict):
+            tokens = {str(k): int(v) for k, v in raw_tok.items() if isinstance(v, (int, float))}
+        elif isinstance(raw_tok, (int, float)):
+            tokens = {"total_tokens": int(raw_tok)}
+    elif hasattr(resp, "choices") and len(resp.choices) > 0:
+        choice = resp.choices[0]
+        if hasattr(choice, "message") and hasattr(choice.message, "content"):
+            content = str(choice.message.content or "").strip()
+        if hasattr(resp, "usage") and resp.usage:
+            u = resp.usage
+            tokens = {}
+            for attr in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                val = getattr(u, attr, None)
+                if val is not None:
+                    tokens[attr] = int(val)
+    elif hasattr(resp, "content"):
+        content = str(resp.content or "").strip()
+        if hasattr(resp, "usage_metadata") and resp.usage_metadata:
+            tokens = {str(k): int(v) for k, v in resp.usage_metadata.items() if isinstance(v, (int, float))}
+    else:
+        content = str(resp).strip()
+
+    return content, tokens
+
+
+def _merge_tokens(t1: Optional[Dict[str, int]], t2: Optional[Dict[str, int]]) -> Optional[Dict[str, int]]:
+    if not t1 and not t2:
+        return None
+    merged: Dict[str, int] = {}
+    for t in (t1, t2):
+        if isinstance(t, dict):
+            for k, v in t.items():
+                if isinstance(v, (int, float)):
+                    merged[k] = merged.get(k, 0) + int(v)
+    return merged or None
+
+
+def ask(
+    question: str,
+    data: Any,
+    llm: Callable[[str], Any],
+    *,
+    fallback_enabled: bool = True,
+    mode: str = "auto",
+    grounded: bool = False,
+) -> AskResult:
+    """
+    High-level query entrypoint for tabular data:
+    1. Generates a compact schema card (~150 tokens) and formats the routing prompt.
+    2. Calls llm(prompt).
+    3. If the model produces a valid query expression, executes it deterministically via run_compute.
+    4. If the model answers NEED_ROWS, produces an unparseable response, or the query fails,
+       falls back to full JDogo rows via format_query_prompt (if fallback_enabled is True).
+    """
+    q_clean = question.strip() if question else ""
+
+    # Step 1: Routing prompt with schema card
+    routing_prompt = format_compute_prompt(q_clean, data, view="schema")
+    resp_1 = llm(routing_prompt)
+    reply_1, tokens_1 = _unpack_llm_response(resp_1)
+
+    # Check for NEED_ROWS
+    if is_need_rows(reply_1):
+        if not fallback_enabled:
+            return AskResult(
+                answer=None,
+                route="rows",
+                expression=None,
+                tokens=tokens_1,
+                fallback_used=False,
+                fallback_reason="need_rows",
+                raw_reply=reply_1,
+            )
+        # Fallback directly
+        fallback_prompt = format_query_prompt(q_clean, data, mode=mode, grounded=grounded)
+        resp_2 = llm(fallback_prompt)
+        reply_2, tokens_2 = _unpack_llm_response(resp_2)
+        return AskResult(
+            answer=reply_2,
+            route="rows",
+            expression=None,
+            tokens=_merge_tokens(tokens_1, tokens_2),
+            fallback_used=True,
+            fallback_reason="need_rows",
+            raw_reply=reply_2,
+        )
+
+    # Check for valid compute expression
+    expr = parse_compute_answer(reply_1)
+    if expr is not None:
+        comp_res = run_compute(expr, data)
+        if comp_res.get("ok"):
+            return AskResult(
+                answer=comp_res.get("value"),
+                route="compute",
+                expression=expr,
+                tokens=tokens_1,
+                fallback_used=False,
+                fallback_reason=None,
+                raw_reply=reply_1,
+            )
+        # Execution failed on data
+        fallback_reason = "execution_error"
+    else:
+        fallback_reason = "unparseable"
+
+    if not fallback_enabled:
+        return AskResult(
+            answer=None,
+            route="compute",
+            expression=expr,
+            tokens=tokens_1,
+            fallback_used=False,
+            fallback_reason=fallback_reason,
+            raw_reply=reply_1,
+        )
+
+    # Fallback to plain JDogo rows
+    fallback_prompt = format_query_prompt(q_clean, data, mode=mode, grounded=grounded)
+    resp_2 = llm(fallback_prompt)
+    reply_2, tokens_2 = _unpack_llm_response(resp_2)
+    return AskResult(
+        answer=reply_2,
+        route="rows",
+        expression=expr,
+        tokens=_merge_tokens(tokens_1, tokens_2),
+        fallback_used=True,
+        fallback_reason=fallback_reason,
+        raw_reply=reply_2,
+    )
 
