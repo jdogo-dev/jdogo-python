@@ -10,25 +10,27 @@ import json
 import re
 
 COMPUTE_INSTRUCTION = (
-    "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n"
+    "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n"
     "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
     "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
     "Examples:\n"
     '  count where status = "SHIPPED"\n'
+    '  count distinct(department)\n'
+    '  group by department with count where active = false\n'
     '  sum(amount) where customer.city = "Berlin"\n'
-    "  count where items.length >= 3\n"
     "Answer with one line: the expression only."
 )
 
 COMPUTE_ROUTING_INSTRUCTION = (
-    "Write a query expression to answer the question: count | sum(col) | avg(col) | min(col) | max(col).\n"
+    "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | group by col with count|sum(col)|avg(col).\n"
     "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
     "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
     "Examples:\n"
     '  count where status = "SHIPPED"\n'
+    '  count distinct(department)\n'
+    '  group by department with count where active = false\n'
     '  sum(amount) where customer.city = "Berlin"\n'
-    "  count where items.length >= 3\n"
-    "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n"
+    "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as percentage/ratios or row arithmetic like price * qty), answer: NEED_ROWS.\n"
     "Answer with one line: the expression only, or NEED_ROWS."
 )
 
@@ -59,13 +61,26 @@ class ASTNode:
 
 class Agg(ASTNode):
     def __init__(self, name: str, path: Optional[List[str]] = None):
-        self.name = name.lower() # count, sum, avg, min, max
+        self.name = name.lower() # count, count_distinct, sum, avg, min, max
         self.path = path # e.g. ['items', 'qty'] or ['amount']
 
     def __repr__(self):
+        if self.name == "count_distinct" and self.path:
+            return f"count distinct({'.'.join(self.path)})"
         if self.path:
             return f"{self.name}({'.'.join(self.path)})"
         return self.name
+
+class GroupBy(ASTNode):
+    def __init__(self, group_path: List[str], agg: Agg, order: str = "top"):
+        self.name = "group_by"
+        self.group_path = group_path
+        self.agg = agg
+        self.order = order.lower()
+
+    def __repr__(self):
+        order_prefix = "bottom " if self.order == "bottom" else ""
+        return f"{order_prefix}group by {'.'.join(self.group_path)} with {self.agg}"
 
 class Cond(ASTNode):
     pass
@@ -127,7 +142,7 @@ class IsNotNull(Cond):
         return f"{'.'.join(self.path)} is not null"
 
 class Query(ASTNode):
-    def __init__(self, agg: Agg, cond: Optional[Cond] = None):
+    def __init__(self, agg: Union[Agg, GroupBy], cond: Optional[Cond] = None):
         self.agg = agg
         self.cond = cond
 
@@ -144,7 +159,8 @@ class Query(ASTNode):
 KEYWORDS = {
     "count", "sum", "avg", "min", "max",
     "where", "or", "and", "not", "in", "is",
-    "null", "true", "false"
+    "null", "true", "false",
+    "distinct", "group", "by", "with", "top", "bottom"
 }
 
 def tokenize(s: str) -> List[Tuple[str, Any, int]]:
@@ -294,7 +310,11 @@ class Parser:
         raise ParseError(f"Expected value literal but got {tok[0]} at pos {tok[2]}")
 
     def parse_query(self) -> Query:
-        agg = self.parse_agg()
+        tok = self.current()
+        if tok[0] in ("GROUP", "TOP", "BOTTOM"):
+            agg = self.parse_group_by()
+        else:
+            agg = self.parse_agg()
         cond = None
         if self.peek_type() == "WHERE":
             self.consume("WHERE")
@@ -304,14 +324,49 @@ class Parser:
             raise ParseError(f"Unexpected token {tok[0]} after query at pos {tok[2]}")
         return Query(agg, cond)
 
+    def parse_group_by(self) -> GroupBy:
+        order = "top"
+        if self.peek_type() in ("TOP", "BOTTOM"):
+            order = self.consume()[1].lower()
+        self.consume("GROUP")
+        self.consume("BY")
+        group_path = self.parse_path()
+        self.consume("WITH")
+        sub_agg = self.parse_agg()
+        if sub_agg.name not in ("count", "sum", "avg"):
+            raise ParseError(f"group by only supports count, sum, avg; got {sub_agg.name}")
+        return GroupBy(group_path, sub_agg, order)
+
     def parse_agg(self) -> Agg:
         tok = self.current()
         if tok[0] == "COUNT":
             self.consume("COUNT")
+            if self.peek_type() == "DISTINCT":
+                self.consume("DISTINCT")
+                self.consume("LPAREN")
+                path = self.parse_path()
+                self.consume("RPAREN")
+                return Agg("count_distinct", path)
+            elif self.peek_type() == "LPAREN":
+                self.consume("LPAREN")
+                if self.peek_type() == "DISTINCT":
+                    self.consume("DISTINCT")
+                    path = self.parse_path()
+                    self.consume("RPAREN")
+                    return Agg("count_distinct", path)
+                elif self.peek_type() == "RPAREN":
+                    self.consume("RPAREN")
+                    return Agg("count")
+                else:
+                    path = self.parse_path()
+                    self.consume("RPAREN")
+                    return Agg("count", path)
             return Agg("count")
         elif tok[0] in ("SUM", "AVG", "MIN", "MAX"):
-            name = self.consume()[1]
+            name = self.consume()[1].lower()
             self.consume("LPAREN")
+            if self.peek_type() == "DISTINCT":
+                raise ParseError("distinct is only supported with count")
             path = self.parse_path()
             self.consume("RPAREN")
             return Agg(name, path)
@@ -639,17 +694,20 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
 
         # Empty data handling
         if not data:
-            if agg_name == "count":
+            if agg_name in ("count", "count_distinct", "sum"):
                 return {"ok": True, "value": 0, "error": None}
-            if agg_name == "sum":
-                return {"ok": True, "value": 0, "error": None}
-            if agg_name in ("avg", "min", "max"):
+            if agg_name in ("avg", "min", "max", "group_by"):
                 return {"ok": True, "value": None, "error": None}
 
         # Validate all referenced paths against dataset
         paths_to_validate = []
-        if query.agg.path:
-            paths_to_validate.append(query.agg.path)
+        if isinstance(query.agg, GroupBy):
+            paths_to_validate.append(query.agg.group_path)
+            if query.agg.agg.path:
+                paths_to_validate.append(query.agg.agg.path)
+        else:
+            if query.agg.path:
+                paths_to_validate.append(query.agg.path)
         if query.cond:
             paths_to_validate.extend(_get_cond_paths(query.cond))
         for p in paths_to_validate:
@@ -663,6 +721,69 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
 
         if agg_name == "count":
             return {"ok": True, "value": len(matching_rows), "error": None}
+
+        if agg_name == "count_distinct":
+            agg_path = query.agg.path
+            if not agg_path:
+                return {"ok": False, "value": None, "error": "count distinct requires column path"}
+            unique_vals = set()
+            for r in matching_rows:
+                vals = _collect_aggregate_values(r, agg_path, query.cond)
+                for v in vals:
+                    if v is not None:
+                        if isinstance(v, float) and v.is_integer():
+                            v = int(v)
+                        unique_vals.add((type(v), v))
+            return {"ok": True, "value": len(unique_vals), "error": None}
+
+        if isinstance(query.agg, GroupBy):
+            groups: Dict[Any, List[Any]] = {}
+            for r in matching_rows:
+                g_vals = _get_path_values(r, query.agg.group_path)
+                for g_val in g_vals:
+                    if g_val is not None:
+                        if g_val not in groups:
+                            groups[g_val] = []
+                        groups[g_val].append(r)
+
+            if not groups:
+                return {"ok": True, "value": None, "error": None}
+
+            sub_agg_name = query.agg.agg.name
+            sub_agg_path = query.agg.agg.path
+            group_scores = []
+
+            for g_idx, (g_key, g_rows) in enumerate(groups.items()):
+                if sub_agg_name == "count":
+                    score = float(len(g_rows))
+                else:
+                    vals = []
+                    for r in g_rows:
+                        row_vals = _collect_aggregate_values(r, sub_agg_path, query.cond)
+                        for v in row_vals:
+                            if v is not None:
+                                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                                    return {"ok": False, "value": None, "error": f"Non-numeric value in {sub_agg_name}: {v}"}
+                                vals.append(float(v))
+                    if not vals:
+                        score = 0.0 if sub_agg_name == "sum" else None
+                    elif sub_agg_name == "sum":
+                        score = sum(vals)
+                    elif sub_agg_name == "avg":
+                        score = sum(vals) / len(vals)
+
+                if score is not None:
+                    group_scores.append((score, g_idx, g_key))
+
+            if not group_scores:
+                return {"ok": True, "value": None, "error": None}
+
+            if query.agg.order == "top":
+                group_scores.sort(key=lambda item: (-item[0], item[1]))
+            else:
+                group_scores.sort(key=lambda item: (item[0], item[1]))
+
+            return {"ok": True, "value": group_scores[0][2], "error": None}
 
         # Gather values for numeric aggregates
         agg_path = query.agg.path
