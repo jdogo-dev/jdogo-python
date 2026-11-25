@@ -21,7 +21,8 @@ from .ai import (
     STANDARD_JDOGO_SYSTEM_PROMPT, format_query_prompt, parse_grounded_answer,
     is_count_question, ground,
     format_compute_prompt, parse_compute_answer, run_compute,
-    COMPUTE_INSTRUCTION, COMPUTE_ROUTING_INSTRUCTION, is_need_rows
+    COMPUTE_INSTRUCTION, COMPUTE_ROUTING_INSTRUCTION, is_need_rows,
+    ask, AskResult
 )
 from .middleware import jdogo_response, jdogo_flask_response, JDogoFastAPIMiddleware
 def cli_main():
