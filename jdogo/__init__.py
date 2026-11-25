@@ -20,8 +20,8 @@ from .ai import (
     get_system_prompt_header, wrap_tool_output, compress_context,
     STANDARD_JDOGO_SYSTEM_PROMPT, format_query_prompt, parse_grounded_answer,
     is_count_question, ground,
-    format_compute_prompt, parse_compute_answer, run_compute,
-    COMPUTE_INSTRUCTION, COMPUTE_ROUTING_INSTRUCTION, is_need_rows,
+    format_compute_prompt, format_routing_prompt, parse_compute_answer, run_compute,
+    COMPUTE_INSTRUCTION, COMPUTE_ROUTING_INSTRUCTION, is_need_rows, is_group_by_query,
     ask, AskResult
 )
 from .middleware import jdogo_response, jdogo_flask_response, JDogoFastAPIMiddleware
