@@ -200,6 +200,38 @@ value ::= [^|\\n\\r]+
     _write_output(grammar, args.output)
     return 0
 
+def cmd_schemacard(args):
+    raw = _read_input(args.file)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            data = loads(raw)
+        except Exception:
+            data = raw
+    from .compute import generate_schema_card
+    card = generate_schema_card(data)
+    _write_output(card, args.output)
+    return 0
+
+def cmd_eval(args):
+    raw = _read_input(args.file)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            data = loads(raw)
+        except Exception:
+            data = raw
+    from .compute import run_compute
+    res = run_compute(args.expression, data)
+    if res.get("ok"):
+        _write_output(str(res.get("value")), args.output)
+        return 0
+    else:
+        sys.stderr.write(f"Compute Error: {res.get('error')}\n")
+        return 1
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="jdogo",
@@ -222,6 +254,19 @@ def build_parser():
     p_dec.add_argument("-o", "--output", default=None, help="Output file (defaults to stdout)")
     p_dec.add_argument("--indent", type=int, default=2, help="JSON indentation level")
     p_dec.set_defaults(func=cmd_decode)
+
+    # schemacard
+    p_card = subparsers.add_parser("schemacard", help="Generate a compact JDogo Schema Card from tabular data")
+    p_card.add_argument("file", nargs="?", default="-", help="Input file (defaults to stdin)")
+    p_card.add_argument("-o", "--output", default=None, help="Output file (defaults to stdout)")
+    p_card.set_defaults(func=cmd_schemacard)
+
+    # eval
+    p_eval = subparsers.add_parser("eval", help="Execute an AST query expression locally over tabular data")
+    p_eval.add_argument("expression", help="Expression to evaluate (e.g. 'sum(salary) where active=true')")
+    p_eval.add_argument("file", nargs="?", default="-", help="Input file (defaults to stdin)")
+    p_eval.add_argument("-o", "--output", default=None, help="Output file (defaults to stdout)")
+    p_eval.set_defaults(func=cmd_eval)
 
     # stats
     p_stat = subparsers.add_parser("stats", help="Analyze token savings and cost reduction")

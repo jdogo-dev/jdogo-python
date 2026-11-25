@@ -249,5 +249,42 @@ class TestCliAndAi(unittest.TestCase):
             self.assertIn("root ::=", gbnf)
             self.assertIn("@title,pages", gbnf)
 
+    def test_cli_schemacard_and_eval(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            in_file = os.path.join(tmpdir, "table.json")
+            data = [
+                {"dept": "Engineering", "salary": 150000, "active": True},
+                {"dept": "Sales", "salary": 90000, "active": False},
+                {"dept": "Engineering", "salary": 120000, "active": True}
+            ]
+            with open(in_file, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+
+            parser = build_parser()
+
+            # Test schemacard
+            args_card = parser.parse_args(["schemacard", in_file])
+            saved_stdout = sys.stdout
+            try:
+                sys.stdout = io.StringIO()
+                self.assertEqual(args_card.func(args_card), 0)
+                out = sys.stdout.getvalue()
+                self.assertIn("Table: 3 rows", out)
+                self.assertIn("dept", out)
+                self.assertIn("salary", out)
+            finally:
+                sys.stdout = saved_stdout
+
+            # Test eval
+            args_eval = parser.parse_args(["eval", "sum(salary) where active = true", in_file])
+            saved_stdout = sys.stdout
+            try:
+                sys.stdout = io.StringIO()
+                self.assertEqual(args_eval.func(args_eval), 0)
+                out = sys.stdout.getvalue().strip()
+                self.assertEqual(float(out), 270000.0)
+            finally:
+                sys.stdout = saved_stdout
+
 if __name__ == "__main__":
     unittest.main()
