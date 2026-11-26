@@ -50,8 +50,10 @@ class TestJDogoPython(unittest.TestCase):
             {"id": 100, "name": "Eve", "balance": 1250.75}
         ]
         typed_str = jdogo.dumps(data, mode="typed")
-        self.assertTrue(typed_str.startswith("!JDOGO/2 @mode TYPED"))
-        self.assertIn("@fields", typed_str)
+        self.assertTrue(typed_str.startswith("!JDOGO/2 @doc\n"))  # the same envelope as the Java SDK
+        # The older '@mode TYPED' layout is still read
+        old = "!JDOGO/2 @mode TYPED\n@fields id:int32,name:string,balance:float64\n100|Eve|1250.75\n101|Bo|2.5"
+        self.assertEqual(jdogo.loads(old), data + [{"id": 101, "name": "Bo", "balance": 2.5}])
         
         decoded = jdogo.loads(typed_str)
         item = decoded if isinstance(decoded, dict) else decoded[0]

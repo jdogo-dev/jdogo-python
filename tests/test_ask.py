@@ -108,6 +108,24 @@ class TestAsk(unittest.TestCase):
         self.assertEqual(res.fallback_reason, "group_by_disabled")
         self.assertEqual(res.answer, "Engineering has 2 members.")
 
+    def test_ask_extended_forms_fall_back_by_default(self):
+        # Ranked groups, group filters, ratio, percent and median are not validated live yet: off unless allowed.
+        for reply in ["rank group by dept with count", "bottom 2 group by dept with sum(salary)",
+                      "group by dept with count having > 1", "percent(count where active = true)",
+                      "ratio(count where active = true, count)", "median(salary)"]:
+            with self.subTest(reply=reply):
+                calls = []
+
+                def mock_llm(prompt, reply=reply):
+                    calls.append(prompt)
+                    return reply if len(calls) == 1 else "answer from rows"
+
+                res = ask("question", SAMPLE_DATA, mock_llm)
+                self.assertEqual(res.route, "rows")
+                self.assertEqual(res.fallback_reason, "group_by_disabled")
+                allowed = ask("question", SAMPLE_DATA, lambda prompt, reply=reply: reply, allow_group_by=True)
+                self.assertEqual(allowed.route, "compute", reply)
+
     def test_ask_group_by_runs_when_allowed(self):
         prompts = []
         def mock_llm(prompt):

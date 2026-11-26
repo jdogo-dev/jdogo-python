@@ -30,7 +30,21 @@ def infer_type(val: Any) -> str:
         return "map"
     return "string"
 
+DOC_MARKER = "!JDOGO/2 @doc\n"
+
+
 def encode(obj: Any) -> str:
+    """Typed JDogo, as the Java SDK writes it: the '!JDOGO/2 @doc' line, then the JDogo document
+    (jdogo.doc.encode), which keeps every JSON type exactly. Java, Python and TypeScript read it."""
+    if obj is None:
+        return "!JDOGO/2 @mode TYPED\nnull"  # as Java writes null
+    from .doc import encode as doc_encode
+    return DOC_MARKER + doc_encode(obj)
+
+
+def _encode_v1(obj: Any) -> str:
+    """The older typed layout ('@mode TYPED', '|'-separated rows). Kept for reference; it lost values
+    such as strings containing '|' or ',' and empty objects, and Java does not read it."""
     """Encode an object into JDogo Typed format with explicit schema header."""
     if obj is None:
         return f"{MAGIC_HEADER}\nnull"
@@ -80,11 +94,15 @@ def encode(obj: Any) -> str:
     return f"{MAGIC_HEADER} @type {t}\n" + escape_value(obj)
 
 def decode(text: str, max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES, max_collection_size: int = DEFAULT_MAX_COLLECTION_SIZE) -> Any:
-    """Decode JDogo Typed format text into Python objects."""
+    """Decode typed JDogo: the '!JDOGO/2 @doc' form every SDK writes, or the older '@mode TYPED' layout."""
     if not text:
         return None
     if len(text.encode("utf-8")) > max_payload_bytes:
         raise ValueError(f"Payload size exceeds maximum allowed limit of {max_payload_bytes} bytes")
+    for marker in (DOC_MARKER, "!JDOGO/2 @doc\r\n"):
+        if text.startswith(marker):
+            from .doc import decode as doc_decode
+            return doc_decode(text[len(marker):], max_collection=max_collection_size)
     s = text.strip()
     if s.startswith(MAGIC_HEADER):
         s = s[len(MAGIC_HEADER):].strip()

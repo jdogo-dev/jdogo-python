@@ -1,3 +1,4 @@
+import jdogo
 import unittest
 from jdogo.adapters import (
     JDogoDocumentCompressor,
@@ -43,7 +44,9 @@ class TestAdapters(unittest.TestCase):
         self.assertIn("@dept,salary,active", encoded)
 
         typed_enc = accessor.encode(mode="typed")
-        self.assertIn("@fields dept:string,salary:int32,active:bool", typed_enc)
+        # Typed JDogo is the document with the '!JDOGO/2 @doc' line, as Java writes it
+        self.assertTrue(typed_enc.startswith("!JDOGO/2 @doc\n@dept,salary,active"))
+        self.assertEqual(jdogo.loads(typed_enc), jdogo.doc_decode(encoded))
 
         def mock_llm(prompt):
             return "sum(salary) where active = true"
