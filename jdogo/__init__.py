@@ -2,7 +2,7 @@
 JDogo: Ultra-compact, LLM-optimized serialization format and context management SDK.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 from typing import Any, IO
 import io
@@ -33,11 +33,43 @@ def cli_main():
     from .cli import main
     return main()
 
+MAX_DEPTH = 64
+
+def _check_depth(obj: Any, max_depth: int = MAX_DEPTH) -> None:
+    """Refuse values nested deeper than every JDogo decoder reads, so dumps never writes
+    text that loads (or Java, or TypeScript) would reject."""
+    stack = [(obj, 1)]
+    while stack:
+        v, d = stack.pop()
+        if isinstance(v, dict):
+            children = v.values()
+        elif isinstance(v, (list, tuple)):
+            children = v
+        else:
+            continue
+        if d > max_depth:
+            raise ValueError(f"Maximum recursion depth exceeded: {d} > {max_depth}")
+        stack.extend((c, d + 1) for c in children)
+
 def dumps(obj: Any, mode: str = "compact") -> str:
-    """Serialize obj to a JDogo formatted str."""
-    if mode.lower() == "typed":
+    """Serialize obj to JDogo text.
+
+    mode: "compact" (default, the lossless document format, same as doc_encode and Java's
+    DocCodec.encode), "typed" (!JDOGO/2), "readable" (full keys and values) or "v1" (the older
+    1.x pipe-delimited format, kept only for systems that still read it; it is not lossless).
+    """
+    m = mode.lower()
+    if m not in ("v1", "legacy"):
+        _check_depth(obj)
+    if m == "typed":
         return typed_encode(obj)
-    return compact_encode(obj)
+    if m == "readable":
+        return encode_legible_keys(obj)
+    if m in ("v1", "legacy"):
+        return compact_encode(obj)
+    if m != "compact":
+        raise ValueError(f"unknown mode {mode!r}: use compact, typed, readable or v1")
+    return doc_encode(obj)
 
 def encode_readable(obj: Any) -> str:
     """Readable JDogo: full key names and full values, with no deltas, hoisted prefixes or ditto marks.
@@ -45,11 +77,26 @@ def encode_readable(obj: Any) -> str:
     Java (DocCodec.encodeLegibleKeys) and TypeScript (encodeReadable) SDKs."""
     return encode_legible_keys(obj)
 
-def loads(s: str) -> Any:
-    """Deserialize s (a str instance containing a JDogo document) to a Python object."""
+def loads(s: str, format: str = "auto") -> Any:
+    """Deserialize JDogo text to a Python object.
+
+    format "auto" (default) reads typed (!JDOGO/2) and document text, and falls back to the
+    1.x format when the text is not a valid document, so text written by older versions still
+    loads. Pass "v1" to force the 1.x reader, or "doc" to refuse anything but the document format.
+    """
+    f = format.lower()
+    if f in ("v1", "legacy"):
+        return compact_decode(s)
     if s.strip().startswith("!JDOGO/2"):
         return typed_decode(s)
-    return compact_decode(s)
+    if f == "doc":
+        return doc_decode(s)
+    if f != "auto":
+        raise ValueError(f"unknown format {format!r}: use auto, doc or v1")
+    try:
+        return doc_decode(s)
+    except (ValueError, IndexError, KeyError, TypeError):
+        return compact_decode(s)
 
 def dump(obj: Any, fp: IO[str], mode: str = "compact") -> None:
     """Serialize obj as a JDogo formatted stream to fp."""
