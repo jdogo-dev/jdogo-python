@@ -45,10 +45,22 @@ class Opts:
 def is_plain_object(v: Any) -> bool:
     return isinstance(v, dict)
 
+def same_value(a: Any, b: Any) -> bool:
+    """Equality as the Java codec sees it: same type and same value. Python's own == treats
+    0 == False == 0.0 and 0.0 == -0.0, which made the encoder write '^' or a constant for a
+    different value (0.0 came back as false)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float) and a == 0 and b == 0:
+        return math.copysign(1.0, a) == math.copysign(1.0, b)
+    return a == b
+
 def is_integer(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
-NUMERIC_RE = re.compile(r'^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$')
+# Same rule as the Java codec's DocEscaper.looksNumeric: an optional '-', digits (leading zeros allowed),
+# an optional '.digits' (so '.5' is a number, as the encoders write it), at least one digit, optional exponent.
+NUMERIC_RE = re.compile(r'^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$')  # ASCII digits only, like Java
 
 def looks_numeric(s: str) -> bool:
     return bool(NUMERIC_RE.match(s))
@@ -87,17 +99,39 @@ def write_raw_string(s: str, in_wrap: bool) -> str:
 def write_string(s: str, in_wrap: bool, top: bool) -> str:
     return quote(s) if needs_quote_value(s, in_wrap, top) else s
 
+# Characters that must be quoted in a key: the same set as Java's DocEscaper.UNSAFE_KEY. Header syntax uses
+# '=', '@', '?', '+', '^' and '$' as markers, so a key such as '$schema' has to be quoted.
+UNSAFE_KEY_CHARS = frozenset(',[]{}()"\\;=:@?+^$')
+
 def write_key(k: str) -> str:
     if not k:
         return quote(k)
     for ch in k:
-        if unsafe_char(ch, False) or ch == ':':
+        if ord(ch) < 0x20 or ch in UNSAFE_KEY_CHARS:
             return quote(k)
     return k
 
+def int_text(n: int) -> str:
+    """str(n), also past Python's 4,300-digit limit for int-to-text conversion (Java and TypeScript have none)."""
+    try:
+        return str(n)
+    except ValueError:
+        from decimal import Decimal
+        return format(Decimal(n), "f")
+
+def text_int(tok: str) -> int:
+    """int(tok), also past Python's 4,300-digit limit."""
+    try:
+        return int(tok)
+    except ValueError:
+        if not tok.lstrip("-").isdigit():
+            raise
+        from decimal import Decimal
+        return int(Decimal(tok))
+
 def num_token(n: Union[int, float]) -> str:
     if isinstance(n, int) and not isinstance(n, bool):
-        return str(n)
+        return int_text(n)
     if math.isnan(n) or math.isinf(n):
         return "null"
     if n == int(n) and abs(n) < 1e15:
@@ -120,7 +154,8 @@ def write_inline(v: Any, in_wrap: bool, top: bool) -> str:
         return write_string(v, in_wrap, top)
     if isinstance(v, list):
         items = [write_inline(x, in_wrap, False) for x in v]
-        return "[" + ";".join(items) + "]"
+        # ',' between items, as the Java reference codec writes them (decoders accept ',' and ';').
+        return "[" + ",".join(items) + "]"
     if isinstance(v, dict):
         entries = [f"{write_key(k)}:{write_inline(val, in_wrap, False)}" for k, val in v.items()]
         return "{" + ",".join(entries) + "}"
@@ -139,15 +174,43 @@ def cell_count(fields: List[Field]) -> int:
             cnt += 1
     return cnt
 
-def collect_keys(maps: List[Dict[str, Any]]) -> List[str]:
-    seen = set()
-    order = []
+def collect_keys(maps: List[Dict[str, Any]]) -> Optional[List[str]]:
+    """One column order that keeps every row's own key order (as the Java codec does): a topological sort of
+    "a comes before b" taken from each row, ties broken by first appearance. None if rows disagree."""
+    import heapq
+    first_seen: Dict[str, int] = {}
+    succ: Dict[str, set] = {}
+    indeg: Dict[str, int] = {}
     for m in maps:
+        prev = None
         for k in m.keys():
-            if k not in seen:
-                seen.add(k)
-                order.append(k)
-    return order
+            if not isinstance(k, str):
+                return None
+            if k not in first_seen:
+                first_seen[k] = len(first_seen)
+                indeg[k] = 0
+            if prev is not None:
+                nxt = succ.setdefault(prev, set())
+                if k not in nxt:
+                    nxt.add(k)
+                    indeg[k] += 1
+            prev = k
+    ready = [(first_seen[k], k) for k, d in indeg.items() if d == 0]
+    heapq.heapify(ready)
+    order: List[str] = []
+    while ready:
+        _, k = heapq.heappop(ready)
+        order.append(k)
+        for nx in succ.get(k, ()):
+            indeg[nx] -= 1
+            if indeg[nx] == 0:
+                heapq.heappush(ready, (first_seen[nx], nx))
+    return order if len(order) == len(first_seen) else None
+
+def is_canonical_uint(s: str) -> bool:
+    """ASCII digits written the way int() would write them back: no leading zero (except '0' itself)."""
+    # At most 17 digits, like Java's canonicalInt: the decoder reads the number as a 64-bit integer.
+    return bool(s) and len(s) <= 17 and s.isascii() and s.isdigit() and (s == "0" or s[0] != "0")
 
 def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
     keys = collect_keys(maps)
@@ -197,7 +260,8 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
                     if sub and cell_count(sub) > 0:
                         f.kind = ARR
                         f.sub = sub
-                        f.wrapped = has_null_item
+                        # Items with one cell or less are wrapped as (..), or an empty object would vanish.
+                        f.wrapped = has_null_item or cell_count(sub) <= 1
                         o.saw_nested = True
                         handled = True
 
@@ -205,14 +269,15 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
             # CONST
             if len(non_null) == len(maps):
                 first = non_null[0]
-                if isinstance(first, (str, int, float, bool)) and all(v == first for v in non_null):
+                if isinstance(first, (str, int, float, bool)) and all(same_value(v, first) for v in non_null):
                     f.kind = CONST
                     f.const_val = first
                     fields.append(f)
                     continue
 
             # DELTA
-            if len(non_null) == len(maps) and all(is_integer(v) for v in non_null):
+            # Values and their differences must fit a signed 64-bit integer, as the Java decoder reads them.
+            if len(non_null) == len(maps) and all(is_integer(v) and abs(v) < 2 ** 62 for v in non_null):
                 nums = [int(n) for n in non_null]
                 mono = all(nums[i] >= nums[i - 1] for i in range(1, len(nums)))
                 if mono and nums[-1] > nums[0]:
@@ -240,9 +305,13 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
                     for s in strs[1:]:
                         while pfx and not s.startswith(pfx):
                             pfx = pfx[:-1]
+                    # Never cut inside a number: 'ORD-100000'..'ORD-100010' share 'ORD-1000', but the
+                    # suffixes '00'..'10' would lose their leading zero. Cut where the digits start.
+                    while pfx and pfx[-1].isdigit():
+                        pfx = pfx[:-1]
                     if len(pfx) >= 3:
                         suffixes = [s[len(pfx):] for s in strs]
-                        if all(s.isdigit() for s in suffixes):
+                        if all(is_canonical_uint(s) for s in suffixes):
                             f.kind = PREFIX
                             f.prefix = pfx
                             f.delta = True
@@ -330,7 +399,7 @@ def write_fields(fields: List[Field], m: Dict[str, Any], started: List[bool], in
                 out.append(",")
             started[0] = True
             if v is not ABSENT:
-                if not in_wrap and f.kind == ANY and f.prev_val is not None and v == f.prev_val and is_repeat_shorter(v):
+                if not in_wrap and f.kind == ANY and f.prev_val is not None and same_value(v, f.prev_val) and is_repeat_shorter(v):
                     out.append('^')
                 else:
                     out.append(write_leaf(f, v, in_wrap))
@@ -338,10 +407,12 @@ def write_fields(fields: List[Field], m: Dict[str, Any], started: List[bool], in
     return "".join(out)
 
 def is_repeat_shorter(v: Any) -> bool:
+    """Whether the ditto mark '^' is worth writing for a repeated value. Never for booleans:
+    tokenizers merge ",true" into one token while ",^," splits into two or three. Same rule in all SDKs."""
     if isinstance(v, str):
         return len(v) > 1 or needs_quote_value(v, False, False)
     if isinstance(v, bool):
-        return True
+        return False
     if isinstance(v, int):
         return v <= -10 or v >= 10
     if isinstance(v, float):
@@ -367,7 +438,7 @@ def write_leaf(f: Field, v: Any, in_wrap: bool) -> str:
         return str(diff)
     return write_inline(v, in_wrap, False)
 
-def encode_table(prefix: str, fields: List[Field], maps: List[Dict[str, Any]], keys: Optional[List[str]]) -> str:
+def encode_table(prefix: str, fields: List[Field], maps: List[Dict[str, Any]], keys: Optional[List[str]]) -> Optional[str]:
     for f in fields:
         f.prev = None
         f.prev_val = None
@@ -379,10 +450,16 @@ def encode_table(prefix: str, fields: List[Field], maps: List[Dict[str, Any]], k
             row_str += write_raw_string(keys[i], False)
             started[0] = True
         row_str += write_fields(fields, m, started, False)
+        if not row_str:
+            return None  # a blank row would be ambiguous (decoders drop empty lines), as in Java
         lines.append(row_str)
     return "\n".join(lines)
 
-def encode_matrix(coll: List[List[Any]]) -> str:
+def encode_matrix(coll: List[List[Any]]) -> Optional[str]:
+    # As in Java: every row non-empty and scalar only, or the matrix form would lose data.
+    for row in coll:
+        if not row or any(isinstance(x, (list, dict)) for x in row):
+            return None
     lines = ["@[]"]
     for row in coll:
         lines.append(",".join(write_inline(cell, False, False) for cell in row))
@@ -446,6 +523,8 @@ class Cursor:
         return self.s[self.p]
 
     def expect(self, c: str) -> None:
+        if c == '\n' and self.s.startswith('\r\n', self.p):
+            self.p += 1  # Windows line endings (CRLF), as the Java codec accepts them
         if self.eof() or self.s[self.p] != c:
             raise self.err(f"expected '{c}'")
         self.p += 1
@@ -468,7 +547,10 @@ def parse_quoted(c: Cursor) -> str:
         ch = c.peek()
         c.p += 1
         if ch == '"':
-            return json.loads(c.s[start:c.p])
+            try:
+                return json.loads(c.s[start:c.p], strict=False)  # raw control characters allowed, as in Java
+            except ValueError as e:
+                raise c.err(f"invalid quoted string: {e}") from None
         if ch == '\\':
             if not c.eof():
                 c.p += 1
@@ -518,9 +600,13 @@ def parse_value(c: Cursor, in_wrap: bool) -> Any:
             if len(lst) >= c.max_collection:
                 raise ValueError("Maximum collection size exceeded")
             v = parse_value(c, in_wrap)
-            lst.append(None if v is ABSENT else v)
+            if v is ABSENT:
+                raise c.err("empty array element")  # as Java: never invent a null
+            lst.append(v)
             if not c.eof() and c.peek() in (';', ','):
                 c.p += 1
+                if not c.eof() and c.peek() == ']':
+                    raise c.err("empty array element")  # trailing comma, as Java rejects it
                 continue
             break
         c.expect(']')
@@ -534,12 +620,19 @@ def parse_value(c: Cursor, in_wrap: bool) -> Any:
             if c.peek() == '"':
                 key = parse_quoted(c)
             else:
-                key = parse_token(c, False)
+                start = c.p  # as Java: an unquoted key runs to the ':'
+                while not c.eof() and c.peek() != ':':
+                    c.p += 1
+                key = c.s[start:c.p]
             c.expect(':')
             v = parse_value(c, in_wrap)
-            obj[key] = None if v is ABSENT else v
+            if v is ABSENT:
+                raise c.err("empty object value")  # as Java: never invent a null
+            obj[key] = v
             if not c.eof() and c.peek() == ',':
                 c.p += 1
+                if not c.eof() and c.peek() == '}':
+                    raise c.err("trailing comma in object")  # as Java
                 continue
             break
         c.expect('}')
@@ -555,10 +648,18 @@ def parse_value(c: Cursor, in_wrap: bool) -> Any:
         return False
     if looks_numeric(tok):
         try:
-            return int(tok)
+            return text_int(tok)
         except ValueError:
-            return float(tok)
+            return finite_float(tok, c)
     return tok
+
+def finite_float(tok: str, c: "Cursor") -> float:
+    """A number too large for a 64-bit float (1e400) is an error, not infinity: infinity is not a JSON value
+    and would be written back as null. Java rejects exponents it cannot represent as well."""
+    f = float(tok)
+    if math.isinf(f):
+        raise c.err(f"number out of range: {tok[:40]}")
+    return f
 
 def parse_specs(c: Cursor) -> List[Field]:
     c.enter()
@@ -581,6 +682,8 @@ def parse_spec(c: Cursor) -> Field:
         while not c.eof() and c.peek() not in stop:
             c.p += 1
         name = c.s[start:c.p]
+        if not name:
+            raise c.err("expected a field name")  # as Java; an empty name must be written as ""
 
     f = Field(name)
     if c.eof():
@@ -621,7 +724,8 @@ def parse_spec(c: Cursor) -> Field:
         f.kind = DICT
         f.dict = []
         while True:
-            f.dict.append(parse_quoted(c) if c.peek() == '"' else parse_token(c, False))
+            # Read like Java's readRaw: up to , ] } ; or the line end; ':' and brackets are text.
+            f.dict.append(parse_quoted(c) if not c.eof() and c.peek() == '"' else parse_value_token(c, False))
             if not c.eof() and c.peek() == ';':
                 c.p += 1
                 continue
@@ -665,8 +769,7 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
             target[f.name] = sub
             continue
         if started[0]:
-            if not c.eof() and c.peek() == ',':
-                c.p += 1
+            c.expect(',')  # as Java: every cell after the first needs its ',', so a cut-off row is an error
         started[0] = True
 
         if f.kind == OBJ:
@@ -690,28 +793,33 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
             elif c.peek() == '[':
                 c.p += 1
                 lst = []
-                while not c.eof() and c.peek() != ']':
-                    if len(lst) >= c.max_collection:
-                        raise ValueError("Maximum collection size exceeded")
-                    if f.wrapped:
-                        if c.peek() == '~':
-                            c.p += 1
-                            lst.append(None)
-                        elif c.peek() == '(':
-                            c.p += 1
+                # As Java: '[]' is empty; otherwise every item up to ']' is read, one per ';'. A wrapped item is
+                # '(...)' or '~' (anything else is an error, not skipped); an unwrapped item may be empty.
+                if not c.eof() and c.peek() == ']':
+                    c.p += 1
+                else:
+                    while True:
+                        if len(lst) >= c.max_collection:
+                            raise ValueError("Maximum collection size exceeded")
+                        if f.wrapped:
+                            if not c.eof() and c.peek() == '~':
+                                c.p += 1
+                                lst.append(None)
+                            else:
+                                c.expect('(')
+                                sub = {}
+                                parse_fields(c, f.sub or [], sub, [False], True)
+                                c.expect(')')
+                                lst.append(sub)
+                        else:
                             sub = {}
-                            parse_fields(c, f.sub or [], sub, [False], True)
-                            c.expect(')')
+                            parse_fields(c, f.sub or [], sub, [False], in_wrap)
                             lst.append(sub)
-                    else:
-                        sub = {}
-                        parse_fields(c, f.sub or [], sub, [False], in_wrap)
-                        lst.append(sub)
-                    if not c.eof() and c.peek() == ';':
-                        c.p += 1
-                        continue
-                    break
-                c.expect(']')
+                        if not c.eof() and c.peek() == ';':
+                            c.p += 1
+                            continue
+                        c.expect(']')
+                        break
                 target[f.name] = lst
         else:
             # An empty cell (field absent) ends at ',' or the line, or at ';' / ']' inside a list item
@@ -726,27 +834,26 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
 def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
     if f.kind == DICT:
         idx_tok = parse_token(c, in_wrap)
-        try:
-            idx = int(idx_tok)
-            return f.dict[idx] if f.dict and idx < len(f.dict) else idx_tok
-        except ValueError:
-            return idx_tok
+        # As Java: an index outside the dictionary is an error, not a value (Python's -1 would even wrap).
+        if not (idx_tok.isascii() and idx_tok.isdigit()) or int(idx_tok) >= len(f.dict or []):
+            raise c.err(f"dictionary index out of range: {idx_tok!r}")
+        return f.dict[int(idx_tok)]
     if f.kind == PREFIX:
         if not c.eof() and c.peek() == '~':
             c.p += 1
             return None
         if f.delta:
             diff_tok = parse_token(c, in_wrap)
-            diff = int(diff_tok)
-            cur = diff if f.prev is None else f.prev + diff
+            diff = delta_int(diff_tok, c)
+            cur = add_delta(f.prev, diff, c)
             f.prev = cur
             return (f.prefix or "") + str(cur) + (f.suffix or "")
         mid = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, in_wrap)
         return (f.prefix or "") + mid + (f.suffix or "")
     if f.kind == DELTA:
         diff_tok = parse_token(c, in_wrap)
-        diff = int(diff_tok)
-        cur = diff if f.prev is None else f.prev + diff
+        diff = delta_int(diff_tok, c)
+        cur = add_delta(f.prev, diff, c)
         f.prev = cur
         return cur
     if not in_wrap and c.peek() == '^':
@@ -759,6 +866,29 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
     if v is not ABSENT:
         f.prev_val = v
     return v
+
+DELTA_RE = re.compile(r'-?[0-9]+')
+
+
+def delta_int(tok: str, c: "Cursor") -> int:
+    """A difference cell: an optional '-' and ASCII digits, as Java reads it. Python's int() also takes
+    '+50', ' 50', '5_0' and non-ASCII digits, which no writer produces."""
+    if not DELTA_RE.fullmatch(tok) or len(tok) > 20:
+        raise c.err(f"expected integer, got {tok[:40]!r}")
+    return text_int(tok)
+
+
+INT64_MIN, INT64_MAX = -2 ** 63, 2 ** 63 - 1
+
+
+def add_delta(prev: Optional[int], diff: int, c: "Cursor") -> int:
+    """The running value of a difference column. As Java: a difference or value outside 64 bits is an error
+    (writers use differences only within 64 bits)."""
+    cur = diff if prev is None else prev + diff
+    if not (INT64_MIN <= diff <= INT64_MAX and INT64_MIN <= cur <= INT64_MAX):
+        raise c.err("integer out of range")
+    return cur
+
 
 HYBRID_NUMBER_RE = re.compile(r'-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$')
 
@@ -788,8 +918,8 @@ def read_hybrid_scalar(c: Cursor, dense_cell: bool) -> Any:
         return False
     if HYBRID_NUMBER_RE.match(tok):
         if '.' in tok or 'e' in tok or 'E' in tok:
-            return float(tok)
-        return int(tok)
+            return finite_float(tok, c)
+        return text_int(tok)
     return tok
 
 
@@ -832,6 +962,15 @@ def decode_hybrid(c: Cursor) -> List[Dict[str, Any]]:
 
 
 def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any:
+    """Decode a JDogo document. Limits match the other SDKs and the spec (depth 64, 100,000 items).
+    Bad input always raises ValueError, even when a caller raises max_depth past Python's recursion limit."""
+    try:
+        return _decode(text, max_depth, max_collection)
+    except RecursionError:
+        raise ValueError("Invalid JDogo document: nesting is too deep for this Python stack") from None
+
+
+def _decode(text: str, max_depth: int, max_collection: int) -> Any:
     s = text.rstrip('\r\n')
     if not s:
         return None
@@ -897,8 +1036,10 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
             c.expect('\n')
             obj = {}
             parse_fields(c, fields, obj, [False], False)
+            if not c.eof():
+                raise c.err("unexpected trailing data")  # as Java: nothing may follow the one row
             return obj
-        return {}
+        raise c.err("a single-object document ('@=') needs its row")  # as Java; '{}' is written inline
 
     # mode 2: keyed
     result_map = {}
@@ -906,7 +1047,7 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
         c.expect('\n')
         if len(result_map) >= c.max_collection:
             raise ValueError("Maximum collection size exceeded")
-        key = parse_quoted(c) if c.peek() == '"' else parse_token(c, False)
+        key = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, False)  # like Java readRaw: ':' is text
         row = {}
         parse_fields(c, fields, row, [True], False)
         result_map[key] = row
@@ -1011,12 +1152,15 @@ def iter_decode(text: str, max_depth: int = 64) -> Any:
             c.expect('\n')
             obj = {}
             parse_fields(c, fields, obj, [False], False)
+            if not c.eof():
+                raise c.err("unexpected trailing data")
             yield obj
-        return
+            return
+        raise c.err("a single-object document ('@=') needs its row")
 
     while not c.eof():
         c.expect('\n')
-        key = parse_quoted(c) if c.peek() == '"' else parse_token(c, False)
+        key = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, False)  # like Java readRaw: ':' is text
         row_dict = {}
         parse_fields(c, fields, row_dict, [True], False)
         yield (key, row_dict)

@@ -39,6 +39,12 @@ def dumps(obj: Any, mode: str = "compact") -> str:
         return typed_encode(obj)
     return compact_encode(obj)
 
+def encode_readable(obj: Any) -> str:
+    """Readable JDogo: full key names and full values, with no deltas, hoisted prefixes or ditto marks.
+    Larger than doc_encode, but easy to read in logs. Decode it with doc_decode. Same output as the
+    Java (DocCodec.encodeLegibleKeys) and TypeScript (encodeReadable) SDKs."""
+    return encode_legible_keys(obj)
+
 def loads(s: str) -> Any:
     """Deserialize s (a str instance containing a JDogo document) to a Python object."""
     if s.strip().startswith("!JDOGO/2"):
@@ -78,6 +84,7 @@ __all__ = [
     "to_columnar_dict",
     "to_pandas",
     "compact_encode",
+    "encode_readable",
     "compact_decode",
     "doc_encode",
     "doc_decode",

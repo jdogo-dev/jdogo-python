@@ -71,15 +71,42 @@ class Agg(ASTNode):
         return self.name
 
 class GroupBy(ASTNode):
-    def __init__(self, group_path: List[str], agg: Agg, order: str = "top"):
+    """Group rows by a key and score each group with count / sum / avg.
+
+    limit None or 1: the single best group (a tie is an error).
+    limit N > 1:     the N best groups, best first (a tie at the cut is an error).
+    rank_all:        every group, best first (ties keep first-appearance order).
+    having:          every group whose score passes (op, number), in first-appearance order.
+    """
+    def __init__(self, group_path: List[str], agg: Agg, order: str = "top", limit: Optional[int] = None,
+                 rank_all: bool = False, having: Optional[Tuple[str, Any]] = None):
         self.name = "group_by"
         self.group_path = group_path
         self.agg = agg
         self.order = order.lower()
+        self.limit = limit
+        self.rank_all = rank_all
+        self.having = having
 
     def __repr__(self):
-        order_prefix = "bottom " if self.order == "bottom" else ""
-        return f"{order_prefix}group by {'.'.join(self.group_path)} with {self.agg}"
+        lead = "rank " if self.rank_all else (f"{self.order} {self.limit} " if self.limit and self.limit > 1 else
+                                              ("bottom " if self.order == "bottom" else ""))
+        tail = f" having {self.having[0]} {self.having[1]}" if self.having else ""
+        return f"{lead}group by {'.'.join(self.group_path)} with {self.agg}{tail}"
+
+
+class Ratio(ASTNode):
+    """ratio(A, B) = A / B, and percent(A) = 100 * A / count, percent(A, B) = 100 * A / B,
+    where A and B are aggregates with their own optional 'where'."""
+    def __init__(self, num: "Query", den: Optional["Query"], percent: bool):
+        self.name = "percent" if percent else "ratio"
+        self.num = num
+        self.den = den
+        self.percent = percent
+
+    def __repr__(self):
+        inner = f"{self.num}" + (f", {self.den}" if self.den is not None else "")
+        return f"{self.name}({inner})"
 
 class Cond(ASTNode):
     pass
@@ -267,8 +294,9 @@ class Parser:
     def current(self) -> Tuple[str, Any, int]:
         return self.tokens[self.pos]
 
-    def peek_type(self) -> str:
-        return self.tokens[self.pos][0]
+    def peek_type(self, offset: int = 0) -> str:
+        i = min(self.pos + offset, len(self.tokens) - 1)
+        return self.tokens[i][0]
 
     def consume(self, expected_type: Optional[str] = None) -> Tuple[str, Any, int]:
         tok = self.current()
@@ -315,18 +343,68 @@ class Parser:
             return False
         raise ParseError(f"Expected value literal but got {tok[0]} at pos {tok[2]}")
 
+    def parse_ratio(self) -> Query:
+        """ratio(A, B) / percent(A[, B]): A and B are aggregates with their own optional 'where'."""
+        percent = str(self.consume()[1]).lower() == "percent"
+        self.consume("LPAREN")
+        num = self.parse_simple_query()
+        den = None
+        if self.peek_type() == "COMMA":
+            self.consume("COMMA")
+            den = self.parse_simple_query()
+        elif not percent:
+            raise ParseError("ratio needs two aggregates: ratio(A, B)")
+        self.consume("RPAREN")
+        if self.peek_type() != "EOF":
+            tok = self.current()
+            raise ParseError(f"Unexpected token {tok[0]} after {('percent' if percent else 'ratio')}(...) at pos {tok[2]}")
+        return Query(Ratio(num, den, percent))
+
+    def parse_simple_query(self) -> Query:
+        agg = self.parse_agg()
+        cond = None
+        if self.peek_type() == "WHERE":
+            self.consume("WHERE")
+            cond = self.parse_cond()
+        return Query(agg, cond)
+
+    def parse_having(self) -> Optional[Tuple[str, Any]]:
+        tok = self.current()
+        if tok[0] == "IDENT" and str(tok[1]).lower() == "having":
+            self.consume()
+            op = self.current()
+            if op[0] != "OP":
+                raise ParseError(f"having needs a comparison such as '> 10' at pos {op[2]}")
+            self.consume()
+            num = self.current()
+            if num[0] != "NUMBER":
+                raise ParseError(f"having compares the group score with a number, at pos {num[2]}")
+            self.consume()
+            return (op[1], num[1])
+        return None
+
     def parse_query(self) -> Query:
         tok = self.current()
+        # 'ratio', 'percent' and 'rank' are not reserved: they only start a query in these positions.
+        if tok[0] == "IDENT" and str(tok[1]).lower() in ("ratio", "percent") and self.peek_type(1) == "LPAREN":
+            return self.parse_ratio()
+        rank_all = False
+        if tok[0] == "IDENT" and str(tok[1]).lower() == "rank" and self.peek_type(1) == "GROUP":
+            self.consume()
+            rank_all = True
+            tok = self.current()
         order = "top"
         has_order = False
-        if tok[0] in ("TOP", "BOTTOM"):
+        limit = None
+        if tok[0] in ("TOP", "BOTTOM") and not rank_all:
             order_tok = self.consume()
             order = order_tok[1].lower()
             has_order = True
             if self.peek_type() == "NUMBER":
                 num_tok = self.consume()
-                if num_tok[1] != 1:
-                    raise ParseError(f"group by only supports top/bottom 1; got {num_tok[1]}")
+                if not isinstance(num_tok[1], int) or isinstance(num_tok[1], bool) or num_tok[1] < 1:
+                    raise ParseError(f"{order} needs a whole number of groups, got {num_tok[1]}")
+                limit = num_tok[1]
 
         tok = self.current()
         cond = None
@@ -338,10 +416,13 @@ class Parser:
             sub_agg = self.parse_agg()
             if sub_agg.name not in ("count", "sum", "avg"):
                 raise ParseError(f"group by only supports count, sum, avg; got {sub_agg.name}")
+            having = self.parse_having()
             if self.peek_type() == "WHERE":
                 self.consume("WHERE")
                 cond = self.parse_cond()
-            agg = GroupBy(group_path, sub_agg, order)
+            if having is None:
+                having = self.parse_having()
+            agg = GroupBy(group_path, sub_agg, order, limit, rank_all, having)
         else:
             agg = self.parse_agg()
             if self.peek_type() == "WHERE":
@@ -358,13 +439,16 @@ class Parser:
                     sub_agg = agg
                 if sub_agg.name not in ("count", "sum", "avg"):
                     raise ParseError(f"group by only supports count, sum, avg; got {sub_agg.name}")
+                having = self.parse_having()
                 if self.peek_type() == "WHERE":
                     self.consume("WHERE")
                     c2 = self.parse_cond()
                     cond = And(cond, c2) if cond else c2
-                agg = GroupBy(group_path, sub_agg, order)
-            elif has_order:
-                raise ParseError(f"{order} only supported with group by")
+                if having is None:
+                    having = self.parse_having()
+                agg = GroupBy(group_path, sub_agg, order, limit, rank_all, having)
+            elif has_order or rank_all:
+                raise ParseError(f"{'rank' if rank_all else order} only supported with group by")
 
         if self.peek_type() != "EOF":
             tok = self.current()
@@ -413,6 +497,13 @@ class Parser:
                     self.consume("RPAREN")
                     return Agg("count", path)
             return Agg("count")
+        elif tok[0] == "IDENT" and str(tok[1]).lower() == "median" and self.peek_type(1) == "LPAREN":
+            # 'median' is not a reserved word: it is an aggregate only when followed by '('.
+            self.consume()
+            self.consume("LPAREN")
+            path = self.parse_path()
+            self.consume("RPAREN")
+            return Agg("median", path)
         elif tok[0] in ("SUM", "AVG", "MIN", "MAX"):
             name = self.consume()[1].lower()
             self.consume("LPAREN")
@@ -495,12 +586,13 @@ def parse_expression(expr_str: str) -> Query:
 
 
 def is_group_by_query(expr_str: Optional[str]) -> bool:
-    """Returns True if the expression parses as a group-by query."""
+    """True for group-by and the other forms that have not been validated in a live routing test
+    (ranked or filtered groups, ratio, percent, median). ask() rejects these unless allow_group_by is set."""
     if not expr_str or not isinstance(expr_str, str):
         return False
     try:
         q = parse_expression(expr_str)
-        return isinstance(q.agg, GroupBy)
+        return isinstance(q.agg, (GroupBy, Ratio)) or getattr(q.agg, "name", None) == "median"
     except Exception:
         return False
 
@@ -751,6 +843,12 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
     except Exception as e:
         return {"ok": False, "value": None, "error": f"Parse error: {str(e)}"}
 
+    return _evaluate(query, data)
+
+
+def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
+    if isinstance(query.agg, Ratio):
+        return _evaluate_ratio(query.agg, data)
     try:
         agg_name = query.agg.name
 
@@ -758,8 +856,12 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
         if not data:
             if agg_name in ("count", "count_distinct", "sum"):
                 return {"ok": True, "value": 0, "error": None}
-            if agg_name in ("avg", "min", "max", "group_by"):
+            if agg_name in ("avg", "min", "max", "median"):
                 return {"ok": True, "value": None, "error": None}
+            if agg_name == "group_by":
+                g = query.agg
+                many = g.rank_all or g.having is not None or (g.limit or 1) > 1
+                return {"ok": True, "value": [] if many else None, "error": None}
 
         # Validate all referenced paths against dataset
         paths_to_validate = []
@@ -837,6 +939,22 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
                 if score is not None:
                     group_scores.append((score, g_idx, g_key))
 
+            g = query.agg
+            if g.having is not None:
+                op, bound = g.having
+                keys = [k for (score, _i, k) in group_scores if _compare_values(score, op, bound)]
+                return {"ok": True, "value": keys, "error": None}
+            if g.rank_all:
+                ordered = sorted(group_scores, key=lambda item: (-item[0], item[1]))
+                return {"ok": True, "value": [k for (_s, _i, k) in ordered], "error": None}
+            if g.limit and g.limit > 1:
+                sign = -1 if g.order == "top" else 1
+                ordered = sorted(group_scores, key=lambda item: (sign * item[0], item[1]))
+                if len(ordered) > g.limit and abs(ordered[g.limit - 1][0] - ordered[g.limit][0]) < 1e-9:
+                    tied = [str(k) for (sc, _i, k) in ordered if abs(sc - ordered[g.limit - 1][0]) < 1e-9]
+                    return {"ok": False, "value": None, "error": f"Tie at position {g.limit} between groups: {', '.join(tied)}"}
+                return {"ok": True, "value": [k for (_s, _i, k) in ordered[: g.limit]], "error": None}
+
             if not group_scores:
                 return {"ok": True, "value": None, "error": None}
 
@@ -883,6 +1001,13 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
             if not values:
                 return {"ok": True, "value": None, "error": None}
             return {"ok": True, "value": max(values), "error": None}
+        if agg_name == "median":
+            if not values:
+                return {"ok": True, "value": None, "error": None}
+            ordered = sorted(values)
+            mid = len(ordered) // 2
+            med = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+            return {"ok": True, "value": med, "error": None}
 
         return {"ok": False, "value": None, "error": f"Unknown aggregate {agg_name}"}
 
@@ -890,6 +1015,27 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
         return {"ok": False, "value": None, "error": str(e)}
     except Exception as e:
         return {"ok": False, "value": None, "error": f"Evaluation error: {str(e)}"}
+
+
+def _evaluate_ratio(r: Ratio, data: List[Any]) -> Dict[str, Any]:
+    num = _evaluate(r.num, data)
+    if not num.get("ok"):
+        return num
+    if r.den is not None:
+        den = _evaluate(r.den, data)
+        if not den.get("ok"):
+            return den
+        den_value = den.get("value")
+    else:
+        den_value = len(data)
+    num_value = num.get("value")
+    for v in (num_value, den_value):
+        if v is None or not isinstance(v, (int, float)) or isinstance(v, bool):
+            return {"ok": False, "value": None, "error": f"{r.name} needs numeric parts, got {v!r}"}
+    if den_value == 0:
+        return {"ok": False, "value": None, "error": f"{r.name}: the denominator is 0"}
+    value = num_value / den_value
+    return {"ok": True, "value": value * 100 if r.percent else value, "error": None}
 
 
 # ---------------------------------------------------------------------------
