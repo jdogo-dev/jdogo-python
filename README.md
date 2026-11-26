@@ -49,9 +49,9 @@ data = [
 compact_str = jdogo.dumps(data)
 print(compact_str)
 # Output:
-# @id,name,role
-# 1|Alice|admin
-# 2|Bob|developer
+# @id+,name,role
+# 1,Alice,admin
+# 1,Bob,developer
 
 # 2. Deserialization
 restored = jdogo.loads(compact_str)

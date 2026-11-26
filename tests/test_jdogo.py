@@ -14,9 +14,15 @@ class TestJDogoPython(unittest.TestCase):
             {"id": 3, "name": "Charlie", "score": 72.3, "active": True}
         ]
         compact_str = jdogo.dumps(data)
-        self.assertTrue(compact_str.startswith("@id,name,score,active\n"))
-        self.assertIn("1|Alice|95.5|true", compact_str)
-        self.assertIn("2|Bob|88.0|false", compact_str)
+        # dumps writes the document format, the same text as doc_encode and Java's DocCodec
+        self.assertEqual(compact_str, jdogo.doc_encode(data))
+        self.assertTrue(compact_str.startswith("@id+,name,score,active\n"))
+        self.assertEqual(jdogo.loads(compact_str), data)
+        self.assertEqual(jdogo.loads(compact_str)[1]["score"], 88.0)
+        # Text written by the 1.x format still loads
+        v1 = jdogo.dumps(data, mode="v1")
+        self.assertIn("1|Alice|95.5|true", v1)
+        self.assertEqual(jdogo.loads(v1)[2]["name"], "Charlie")
         
         decoded = jdogo.loads(compact_str)
         self.assertEqual(len(decoded), 3)
@@ -31,8 +37,9 @@ class TestJDogoPython(unittest.TestCase):
             {"title": "Pipe | Test", "desc": "Line1\nLine2", "tags": "a,b,c"}
         ]
         compact_str = jdogo.dumps(data)
-        self.assertIn("Pipe \\| Test", compact_str)
         self.assertIn("Line1\\nLine2", compact_str)
+        self.assertEqual(jdogo.loads(compact_str), data)
+        self.assertIn("Pipe \\| Test", jdogo.dumps(data, mode="v1"))
         
         decoded = jdogo.loads(compact_str)
         item = decoded if isinstance(decoded, dict) else decoded[0]
@@ -40,8 +47,11 @@ class TestJDogoPython(unittest.TestCase):
         self.assertEqual(item["desc"], "Line1\nLine2")
 
     def test_empty_and_nulls(self):
-        self.assertEqual(jdogo.dumps([]), "@empty[]")
-        self.assertEqual(jdogo.loads("@empty[]"), [])
+        self.assertEqual(jdogo.dumps([]), "[]")
+        self.assertEqual(jdogo.loads("[]"), [])
+        self.assertEqual(jdogo.loads("@empty[]"), [])  # 1.x text
+        self.assertEqual(jdogo.dumps([], mode="v1"), "@empty[]")
+        self.assertIsNone(jdogo.loads(jdogo.dumps(None)))
         self.assertIsNone(jdogo.loads("null"))
         self.assertIsNone(jdogo.loads("~"))
 
@@ -96,6 +106,26 @@ class TestJDogoPython(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             jdogo.dumps(curr)
         self.assertIn("Maximum recursion depth exceeded", str(ctx.exception))
+
+    def test_dumps_never_writes_text_loads_refuses(self):
+        curr = "leaf"
+        for _ in range(64):
+            curr = [curr]
+        self.assertEqual(jdogo.loads(jdogo.dumps(curr)), curr)
+        with self.assertRaises(ValueError):
+            jdogo.dumps([curr])
+        with self.assertRaises(ValueError):
+            jdogo.dumps({}, mode="nope")
+        with self.assertRaises(ValueError):
+            jdogo.loads("@id,n\n1|a", format="doc")
+
+    def test_dumps_loads_round_trip_all_conformance_vectors(self):
+        import json, os
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "conformance_encode_vectors.json")
+        with open(path) as f:
+            vectors = json.load(f)
+        for v in vectors:
+            self.assertEqual(jdogo.loads(jdogo.dumps(v["data"])), v["data"], v["id"])
 
     def test_security_max_payload_exceeded(self):
         from jdogo.compact import decode

@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="jdogo",
-    version="2.0.0",
+    version="2.1.0",
     description="Ultra-compact, LLM-optimized serialization format and context management SDK for Python",
     long_description=open("README.md").read(),
     long_description_content_type="text/markdown",

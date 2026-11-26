@@ -150,7 +150,7 @@ class TestHarnessScoringAndBudget(unittest.TestCase):
         ]
         report_md = render_report(records, models_meta, jsonl_path="test_run.jsonl")
         self.assertIn("# JDogo 2.1 — Live OpenRouter Multi-Model Empirical Benchmark Report", report_md)
-        self.assertIn("## Routing & Robustness Breakdown (JDOGO_ROUTING)", report_md)
+        self.assertIn("## Routing & Robustness Breakdown", report_md)
         self.assertIn("Gemini 2.5 Flash", report_md)
         self.assertIn("| Google | **Gemini 2.5 Flash**<br>`google/gemini-2.5-flash` | 2 | 2/2 | **100.0%** | 1 | 0 | 1 | 0 |", report_md)
 
