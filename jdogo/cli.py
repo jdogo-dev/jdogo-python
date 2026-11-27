@@ -17,9 +17,14 @@ from .optimizer import estimate_tokens, calculate_savings
 CLI_VERSION = "2.0.0"
 
 def loads(s: str) -> Any:
-    if s.strip().startswith("!JDOGO/2"):
-        return typed_decode(s)
-    return compact_decode(s)
+    # Same reader as jdogo.loads: typed, 2.x documents, then the 1.x format as a fallback.
+    from . import loads as _loads
+    return _loads(s)
+
+
+def _encode(data: Any, mode: str) -> str:
+    from . import dumps as _dumps
+    return _dumps(data, mode="compact" if mode == "doc" else mode)
 
 def _read_input(path: Optional[str]) -> str:
     if not path or path == "-":
@@ -49,13 +54,8 @@ def cmd_compact(args):
         except Exception:
             data = raw
 
-    mode = args.mode.lower()
-    if mode == "typed":
-        res = typed_encode(data)
-    elif mode == "doc":
-        res = doc_encode(data)
-    else:
-        res = compact_encode(data)
+    mode = "readable" if args.readable else args.mode.lower()
+    res = _encode(data, mode)
 
     _write_output(res, args.output)
     return 0
@@ -76,8 +76,8 @@ def cmd_stats(args):
         data = loads(raw)
 
     json_str = json.dumps(data, indent=2, ensure_ascii=False)
-    jdogo_compact = compact_encode(data)
-    jdogo_typed = typed_encode(data)
+    jdogo_compact = _encode(data, "compact")
+    jdogo_typed = _encode(data, "typed")
 
     json_bytes = len(json_str.encode("utf-8"))
     compact_bytes = len(jdogo_compact.encode("utf-8"))
@@ -187,15 +187,16 @@ def cmd_gbnf(args):
     else:
         cols = list(data[0].keys())
 
-    header = "@" + ",".join(cols)
-    row_rule = " | ".join([f'val' for _ in cols])
-    # Build GBNF
+    # 2.x document rows: cells separated by ",", text that needs it in JSON-style quotes
+    header = ",".join(json.dumps(c)[1:-1] for c in cols)
     grammar = f"""# JDogo GBNF Grammar (Schema: {", ".join(cols)})
-root ::= header "\\n" rows
-header ::= "@{','.join(cols)}"
+root ::= header "\\n" rows "\\n"?
+header ::= "@{header}"
 rows ::= row ("\\n" row)*
-row ::= { " \"|\" ".join(["value" for _ in cols]) }
-value ::= [^|\\n\\r]+
+row ::= { ' "," '.join(["value" for _ in cols]) }
+value ::= plain | quoted | ""
+plain ::= [^,\\n\\r"\\[\\]{{}};]+
+quoted ::= "\\"" ([^"\\\\\\r\\n] | "\\\\" [^\\r\\n])* "\\""
 """
     _write_output(grammar, args.output)
     return 0
@@ -245,7 +246,9 @@ def build_parser():
     p_comp = subparsers.add_parser("compact", help="Encode JSON to JDogo compact string")
     p_comp.add_argument("file", nargs="?", default="-", help="Input file (defaults to stdin)")
     p_comp.add_argument("-o", "--output", default=None, help="Output file (defaults to stdout)")
-    p_comp.add_argument("-m", "--mode", default="compact", choices=["compact", "typed", "doc"], help="Format mode")
+    p_comp.add_argument("-m", "--mode", default="compact", choices=["compact", "readable", "typed", "v1", "doc"],
+                        help="compact (default, 2.x document), readable, typed, or v1 (the old 1.x format)")
+    p_comp.add_argument("-r", "--readable", action="store_true", help="Same as --mode readable")
     p_comp.set_defaults(func=cmd_compact)
 
     # decode
