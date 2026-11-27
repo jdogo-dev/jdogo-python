@@ -19,7 +19,7 @@ class TestMiddleware(unittest.TestCase):
     def test_parse_and_format_body(self):
         data = [{"id": 101, "status": "active"}, {"id": 102, "status": "pending"}]
         formatted = format_jdogo_body(data)
-        self.assertIn("@id+,status", formatted)  # 2.x document: ids stored as steps
+        self.assertIn("@id,status", formatted)  # 2.x document; two rows keep plain ids, as Java does
 
         parsed = parse_jdogo_body(formatted.encode("utf-8"), APPLICATION_JDOGO)
         self.assertEqual(parsed, data)

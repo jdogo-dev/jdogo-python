@@ -16,7 +16,7 @@ class TestJDogoPython(unittest.TestCase):
         compact_str = jdogo.dumps(data)
         # dumps writes the document format, the same text as doc_encode and Java's DocCodec
         self.assertEqual(compact_str, jdogo.doc_encode(data))
-        self.assertTrue(compact_str.startswith("@id+,name,score,active\n"))
+        self.assertTrue(compact_str.startswith("@id,name,score,active\n"), compact_str)  # steps only from 4 rows, as Java
         self.assertEqual(jdogo.loads(compact_str), data)
         self.assertEqual(jdogo.loads(compact_str)[1]["score"], 88.0)
         # Text written by the 1.x format still loads
@@ -147,7 +147,10 @@ class TestJDogoPython(unittest.TestCase):
         for vals in (["$US-PAY-alpha", "$US-PAY-beta", "$US-PAY-gamma"],
                      ["PAY+X-alpha", "PAY+X-beta", "PAY+X-gamma"],
                      ["alpha$x/END", "beta$x/END", "gamma$x/END"],
-                     ["alpha^x/END", "beta^x/END", "gamma^x/END"]):
+                     ["alpha^x/END", "beta^x/END", "gamma^x/END"],
+                     # middles that look like a null or a repeat mark
+                     ["PAY-X-~", "PAY-X-~2", "PAY-X-^", "PAY-X-^", "PAY-X-alpha"],
+                     ["~@company.internal", "^@company.internal", "~1@company.internal", "x@company.internal"]):
             rows = [{"a": v} for v in vals]
             self.assertEqual(jdogo.loads(jdogo.dumps(rows)), rows, vals)
 
@@ -155,7 +158,7 @@ class TestJDogoPython(unittest.TestCase):
         import jdogo
         rows = [{"email": f"user{i}@company.internal"} for i in range(6)]
         text = jdogo.dumps(rows)
-        self.assertTrue(text.startswith("@email$@company.internal"), text)
+        self.assertIn("$@company.internal", text.split("\n")[0], text)  # Java also lifts the 'user' prefix
         self.assertEqual(jdogo.loads(text), rows)
 
     def test_constant_lists_are_hoisted_and_rows_stay_independent(self):

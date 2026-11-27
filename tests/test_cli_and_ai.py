@@ -19,10 +19,15 @@ class TestCliAndAi(unittest.TestCase):
 
     def test_wrap_tool_output(self):
         data = [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}]
+        # Default: the prompt layout measured in live runs, with its instruction
         out = wrap_tool_output(data)
         self.assertIn("@id,name", out)
-        self.assertIn("1|Alice", out)
-        self.assertIn("2|Bob", out)
+        self.assertIn("1,Alice", out)
+        self.assertIn("Data (2 rows):", out)
+        # The old pipe format only when asked for
+        out_v1 = wrap_tool_output(data, mode="v1")
+        self.assertIn("1|Alice", out_v1)
+        self.assertIn("2|Bob", out_v1)
 
         out_auto = wrap_tool_output(data, mode="auto")
         self.assertIn("@id,name", out_auto)
@@ -41,8 +46,12 @@ class TestCliAndAi(unittest.TestCase):
     def test_compress_context(self):
         docs = [{"title": "Doc1", "snippet": "Alpha"}, {"title": "Doc2", "snippet": "Beta"}]
         ctx = compress_context(docs)
-        self.assertIn("[CONTEXT DATA]:", ctx)
-        self.assertIn("Doc1|Alpha", ctx)
+        self.assertIn("Doc1,Alpha", ctx)
+        self.assertIn("Data (2 rows):", ctx)
+        ctx_doc = compress_context(docs, mode="compact")
+        self.assertIn("[CONTEXT DATA]:", ctx_doc)
+        self.assertIn("Doc1,Alpha", ctx_doc)
+        self.assertIn("Doc1|Alpha", compress_context(docs, mode="v1"))
 
         ctx_auto = compress_context(docs, mode="auto")
         self.assertIn("Data (2 rows):", ctx_auto)
