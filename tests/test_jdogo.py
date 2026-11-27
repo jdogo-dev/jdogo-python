@@ -141,5 +141,32 @@ class TestJDogoPython(unittest.TestCase):
             decode(rows, max_collection_size=5)
         self.assertIn("Collection size exceeds maximum allowed rows", str(ctx.exception))
 
+    def test_affixes_with_marker_characters_round_trip(self):
+        # A prefix holding '$' was written unquoted and decoded as 'alphaUS-PAY-' (silent data change)
+        import jdogo
+        for vals in (["$US-PAY-alpha", "$US-PAY-beta", "$US-PAY-gamma"],
+                     ["PAY+X-alpha", "PAY+X-beta", "PAY+X-gamma"],
+                     ["alpha$x/END", "beta$x/END", "gamma$x/END"],
+                     ["alpha^x/END", "beta^x/END", "gamma^x/END"]):
+            rows = [{"a": v} for v in vals]
+            self.assertEqual(jdogo.loads(jdogo.dumps(rows)), rows, vals)
+
+    def test_shared_suffix_is_hoisted(self):
+        import jdogo
+        rows = [{"email": f"user{i}@company.internal"} for i in range(6)]
+        text = jdogo.dumps(rows)
+        self.assertTrue(text.startswith("@email$@company.internal"), text)
+        self.assertEqual(jdogo.loads(text), rows)
+
+    def test_constant_lists_are_hoisted_and_rows_stay_independent(self):
+        import jdogo
+        rows = [{"id": i, "actions": ["s3:Get", "s3:Put"]} for i in range(4)]
+        text = jdogo.dumps(rows)
+        self.assertIn("actions=[s3:Get,s3:Put]", text.splitlines()[0])
+        back = jdogo.loads(text)
+        self.assertEqual(back, rows)
+        back[0]["actions"].append("x")
+        self.assertEqual(back[1]["actions"], ["s3:Get", "s3:Put"])
+
 if __name__ == '__main__':
     unittest.main()

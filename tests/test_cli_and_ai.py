@@ -177,7 +177,7 @@ class TestCliAndAi(unittest.TestCase):
             with open(out_file, "r", encoding="utf-8") as f:
                 jdogo_content = f.read()
             self.assertIn("@city,pop", jdogo_content)
-            self.assertIn("Tokyo|14000000", jdogo_content)
+            self.assertIn("Tokyo,14000000", jdogo_content)  # 2.x document
 
             # Decode
             dec_file = os.path.join(tmpdir, "decoded.json")

@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional, Callable
 import json
 from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
+from .doc import encode as doc_encode, decode as doc_decode
 
 APPLICATION_JDOGO = "application/jdogo"
 APPLICATION_JDOGO_COMPACT = "application/jdogo+compact"
@@ -26,12 +27,18 @@ def parse_jdogo_body(body_bytes: bytes, content_type: Optional[str] = None) -> A
     text = body_bytes.decode("utf-8")
     if (content_type and "typed" in content_type) or text.strip().startswith("!JDOGO/2"):
         return typed_decode(text)
-    return compact_decode(text)
+    # 2.x document first (it also reads plain JSON); the 1.x format is a fallback for old clients
+    try:
+        return doc_decode(text)
+    except (ValueError, IndexError, KeyError, TypeError):
+        return compact_decode(text)
 
 def format_jdogo_body(data: Any, mode: str = "compact") -> str:
     if mode == "typed":
         return typed_encode(data)
-    return compact_encode(data)
+    if mode == "v1":
+        return compact_encode(data)  # the old 1.x format, for clients that cannot read 2.x yet
+    return doc_encode(data)  # lossless 2.x document
 
 def jdogo_response(data: Any, mode: str = "compact", status: int = 200) -> tuple:
     """

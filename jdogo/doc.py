@@ -55,6 +55,41 @@ def same_value(a: Any, b: Any) -> bool:
         return math.copysign(1.0, a) == math.copysign(1.0, b)
     return a == b
 
+def deep_same(a: Any, b: Any) -> bool:
+    """same_value for lists and objects too: same types, same keys in the same order, same items."""
+    if isinstance(a, dict):
+        return isinstance(b, dict) and list(a.keys()) == list(b.keys()) and all(deep_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return isinstance(b, list) and len(a) == len(b) and all(deep_same(x, y) for x, y in zip(a, b))
+    return same_value(a, b)
+
+BOUNDARY_SEPARATORS = "_-:/.@#"
+
+def snap_suffix(strs: List[str], pfx_len: int) -> str:
+    """The Java codec's snapSuffix: the longest common suffix after the prefix, cut so that it starts at a
+    separator ('@company.internal', '/END'), never inside a word or number."""
+    if not strs or any(len(s) <= pfx_len for s in strs):
+        return ""
+    rest = [s[pfx_len:] for s in strs]
+    k = min(len(r) for r in rest)
+    common = 0
+    while common < k and all(r[-1 - common] == rest[0][-1 - common] for r in rest):
+        common += 1
+    if common == 0:
+        return ""
+    sfx = rest[0][len(rest[0]) - common:]
+    for i, ch in enumerate(sfx):
+        if ch in BOUNDARY_SEPARATORS:
+            return sfx[i:]
+    return ""
+
+def _copy_deep(v: Any) -> Any:
+    if isinstance(v, dict):
+        return {k: _copy_deep(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_copy_deep(x) for x in v]
+    return v
+
 def is_integer(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -74,7 +109,7 @@ def needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
     if not s:
         return True
     for ch in s:
-        if unsafe_char(ch, in_wrap) or (prefix and ch == '+'):
+        if unsafe_char(ch, in_wrap) or (prefix and ch in '+$^'):
             return True
     return False
 
@@ -269,7 +304,7 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
             # CONST
             if len(non_null) == len(maps):
                 first = non_null[0]
-                if isinstance(first, (str, int, float, bool)) and all(same_value(v, first) for v in non_null):
+                if isinstance(first, (str, int, float, bool, list, dict)) and all(deep_same(v, first) for v in non_null):
                     f.kind = CONST
                     f.const_val = first
                     fields.append(f)
@@ -317,9 +352,17 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
                             f.delta = True
                             fields.append(f)
                             continue
-                        elif len(pfx) >= 5:
+                    # A shared suffix (emails, paths, hosts), as the Java codec writes it: '$@company.internal'
+                    use_pfx = pfx if len(pfx) >= 5 else ""
+                    sfx = snap_suffix(strs, len(use_pfx)) if len(strs) >= 3 else ""
+                    if len(sfx) < 2 or any(len(x) <= len(use_pfx) + len(sfx) for x in strs):
+                        sfx = ""
+                    if use_pfx or sfx:
+                        saved = (len(use_pfx) + len(sfx)) * len(strs) - len(use_pfx) - len(sfx) - 2
+                        if saved >= 0.05 * sum(len(x) for x in strs):
                             f.kind = PREFIX
-                            f.prefix = pfx
+                            f.prefix = use_pfx or None
+                            f.suffix = sfx or None
                             fields.append(f)
                             continue
 
@@ -342,8 +385,10 @@ def write_header_specs(fields: List[Field]) -> str:
         elif f.kind == DICT:
             s += "@" + ";".join(write_raw_string(d, False) for d in (f.dict or []))
         elif f.kind == PREFIX:
-            pfx = f.prefix or ""
-            s += "^" + (quote(pfx) if needs_quote_raw(pfx, False, True) else pfx)
+            if f.prefix:
+                s += "^" + (quote(f.prefix) if needs_quote_raw(f.prefix, False, True) else f.prefix)
+            if f.suffix:
+                s += "$" + (quote(f.suffix) if needs_quote_raw(f.suffix, False, True) else f.suffix)
             if f.delta:
                 s += "+"
         elif f.kind == DELTA:
@@ -424,7 +469,7 @@ def write_leaf(f: Field, v: Any, in_wrap: bool) -> str:
         return str(f.dict_index.get(v, 0) if f.dict_index else 0)
     if f.kind == PREFIX:
         s = str(v)
-        suf = s[len(f.prefix or ""):]
+        suf = s[len(f.prefix or ""):len(s) - len(f.suffix or "")]
         if f.delta:
             cur = int(suf)
             diff = cur if f.prev is None else cur - f.prev
@@ -760,7 +805,8 @@ def parse_spec(c: Cursor) -> Field:
 def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started: List[bool], in_wrap: bool) -> None:
     for f in fields:
         if f.kind == CONST:
-            target[f.name] = f.const_val
+            cv = f.const_val
+            target[f.name] = _copy_deep(cv)
             continue
         if f.kind == OBJ and not f.wrapped:
             # An unwrapped object writes no separator of its own: its fields are cells of this row.
