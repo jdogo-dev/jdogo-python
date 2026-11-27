@@ -14,7 +14,7 @@ from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode
 from .optimizer import estimate_tokens, calculate_savings
 
-CLI_VERSION = "2.0.0"
+CLI_VERSION = "2.1.0"
 
 def loads(s: str) -> Any:
     # Same reader as jdogo.loads: typed, 2.x documents, then the 1.x format as a fallback.

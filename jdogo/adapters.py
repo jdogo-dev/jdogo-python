@@ -7,9 +7,17 @@ from typing import Any, List, Dict, Union, Optional, Callable
 import json
 from .compact import encode as compact_encode, decode as compact_decode
 from .typed import encode as typed_encode, decode as typed_decode
+from .legible import encode_legible_keys, instruction_for
 from .doc import encode as doc_encode, decode as doc_decode
 from .optimizer import JDOGO_LLM_INSTRUCTION, estimate_tokens
 from .compute import generate_schema_card, COMPUTE_ROUTING_INSTRUCTION
+
+
+# Describes the 2.x document for models that read or write it (the pipe-format text is JDOGO_LLM_INSTRUCTION, for 'v1')
+DOC_INSTRUCTION = (
+    "Data is in JDogo: the first line, after '@', names the columns; each following line is one row with "
+    "comma-separated cells in that order. '~' is null. 'col=V' in the header means every row has value V."
+)
 
 class JDogoDocumentCompressor:
     """
@@ -17,7 +25,9 @@ class JDogoDocumentCompressor:
     or a hoisted Schema Card. Reduces prompt context overhead by 40-90% compared to raw JSON.
     """
 
-    def __init__(self, mode: str = "compact", include_instruction: bool = True):
+    def __init__(self, mode: str = "auto", include_instruction: bool = True):
+        # 'auto' (default): the prompt layout measured in live runs; 'compact': the 2.x document;
+        # 'typed'; 'schema_card'; 'v1': the old pipe format
         self.mode = mode
         self.include_instruction = include_instruction
 
@@ -42,15 +52,24 @@ class JDogoDocumentCompressor:
             if self.include_instruction:
                 return f"{COMPUTE_ROUTING_INSTRUCTION}\n\n[Retrieved Schema Card]:\n{card}"
             return card
-        elif self.mode == "compact":
+        elif self.mode in ("auto", "legible"):
+            payload = encode_legible_keys(extracted)
+            if self.include_instruction:
+                instr = instruction_for(payload)
+                return f"{instr}\n\n[Retrieved Context]:\n{payload}" if instr else f"[Retrieved Context]:\n{payload}"
+            return payload
+        elif self.mode == "v1":
             payload = compact_encode(extracted)
+            if self.include_instruction:
+                return f"{JDOGO_LLM_INSTRUCTION}\n\n[Retrieved Context]:\n{payload}"
+            return payload
         elif self.mode == "typed":
             payload = typed_encode(extracted)
         else:
             payload = doc_encode(extracted)
 
         if self.include_instruction:
-            return f"{JDOGO_LLM_INSTRUCTION}\n\n[Retrieved Context]:\n{payload}"
+            return f"{DOC_INSTRUCTION}\n\n[Retrieved Context]:\n{payload}"
         return payload
 
 class JDogoOutputParser:
@@ -63,16 +82,17 @@ class JDogoOutputParser:
         self.mode = mode
 
     def get_format_instructions(self) -> str:
-        sep = "|" if self.mode == "compact" else ","
+        sep = "|" if self.mode == "v1" else ","
+        base = JDOGO_LLM_INSTRUCTION if self.mode == "v1" else DOC_INSTRUCTION
         if self.fields:
             fields_str = ",".join(self.fields)
             return (
-                f"{JDOGO_LLM_INSTRUCTION}\n"
+                f"{base}\n"
                 f"Your response MUST start with the header '@{fields_str}' on the first line, "
                 f"followed by data rows separated by '{sep}'. Do not include markdown fences or explanation."
             )
         return (
-            f"{JDOGO_LLM_INSTRUCTION}\n"
+            f"{base}\n"
             f"Your response MUST start with '@col1,col2,...' followed by data rows separated by '{sep}'. "
             f"Do not include markdown code fences or conversational prose."
         )
@@ -84,11 +104,9 @@ class JDogoOutputParser:
             if len(lines) >= 2 and lines[-1].startswith("```"):
                 cleaned = "\n".join(lines[1:-1]).strip()
 
+        # 2.x first (it also reads JSON); the 1.x reader only if the reply is not a valid document
         try:
-            if "|" in cleaned:
-                result = compact_decode(cleaned)
-            else:
-                result = doc_decode(cleaned)
+            result = doc_decode(cleaned)
         except Exception:
             result = compact_decode(cleaned)
 
@@ -142,11 +160,13 @@ def wrap_tool_function(tool_fn: Optional[Callable[..., Any]] = None, *, mode: st
                 res = res.to_dicts()
 
             if isinstance(res, (list, dict)):
-                if mode == "compact":
+                if mode == "v1":
                     return compact_encode(res)
-                elif mode == "typed":
+                if mode == "typed":
                     return typed_encode(res)
-                return doc_encode(res)
+                if mode in ("auto", "legible"):
+                    return encode_legible_keys(res)
+                return doc_encode(res)  # 'compact': the lossless 2.x document
             return str(res)
         wrapper.__name__ = func.__name__
         wrapper.__doc__ = func.__doc__

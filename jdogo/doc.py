@@ -301,74 +301,135 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
                         handled = True
 
         if not handled and o.opt and len(non_absent) == len(maps) and len(maps) >= 2:
-            # CONST
-            if len(non_null) == len(maps):
-                first = non_null[0]
-                if isinstance(first, (str, int, float, bool, list, dict)) and all(deep_same(v, first) for v in non_null):
-                    f.kind = CONST
-                    f.const_val = first
-                    fields.append(f)
-                    continue
-
-            # DELTA
-            # Values and their differences must fit a signed 64-bit integer, as the Java decoder reads them.
-            if len(non_null) == len(maps) and all(is_integer(v) and abs(v) < 2 ** 62 for v in non_null):
-                nums = [int(n) for n in non_null]
-                mono = all(nums[i] >= nums[i - 1] for i in range(1, len(nums)))
-                if mono and nums[-1] > nums[0]:
-                    f.kind = DELTA
-                    f.delta = True
-                    fields.append(f)
-                    continue
-
-            # DICT / PREFIX for strings
-            if len(non_null) == len(maps) and all(isinstance(v, str) for v in non_null):
-                strs = non_null
-                unique = list(dict.fromkeys(strs))
-                if 2 <= len(unique) <= 16 and len(unique) * 2 < len(strs):
-                    total_len = sum(len(u) for u in unique)
-                    if total_len < sum(len(s) for s in strs) // 2:
-                        f.kind = DICT
-                        f.dict = unique
-                        f.dict_index = {s: idx for idx, s in enumerate(unique)}
-                        fields.append(f)
-                        continue
-
-                # PREFIX + DELTA
-                if len(strs) >= 2 and len(strs[0]) >= 3:
-                    pfx = strs[0]
-                    for s in strs[1:]:
-                        while pfx and not s.startswith(pfx):
-                            pfx = pfx[:-1]
-                    # Never cut inside a number: 'ORD-100000'..'ORD-100010' share 'ORD-1000', but the
-                    # suffixes '00'..'10' would lose their leading zero. Cut where the digits start.
-                    while pfx and pfx[-1].isdigit():
-                        pfx = pfx[:-1]
-                    if len(pfx) >= 3:
-                        suffixes = [s[len(pfx):] for s in strs]
-                        if all(is_canonical_uint(s) for s in suffixes):
-                            f.kind = PREFIX
-                            f.prefix = pfx
-                            f.delta = True
-                            fields.append(f)
-                            continue
-                    # A shared suffix (emails, paths, hosts), as the Java codec writes it: '$@company.internal'
-                    use_pfx = pfx if len(pfx) >= 5 else ""
-                    sfx = snap_suffix(strs, len(use_pfx)) if len(strs) >= 3 else ""
-                    if len(sfx) < 2 or any(len(x) <= len(use_pfx) + len(sfx) for x in strs):
-                        sfx = ""
-                    if use_pfx or sfx:
-                        saved = (len(use_pfx) + len(sfx)) * len(strs) - len(use_pfx) - len(sfx) - 2
-                        if saved >= 0.05 * sum(len(x) for x in strs):
-                            f.kind = PREFIX
-                            f.prefix = use_pfx or None
-                            f.suffix = sfx or None
-                            fields.append(f)
-                            continue
-
+            if optimize_leaf(f, non_absent):
+                fields.append(f)
+                continue
         fields.append(f)
 
     return fields
+
+# ------------------------------------------------------------------ column choices (port of the Java codec's optimizeLeaf)
+
+def _tok_est(s: str) -> int:
+    """The Java codec's calibrated token estimate: digit runs cost 1 per 3, letter runs 1 per 4, other symbols 1."""
+    tokens, i, n = 0, 0, len(s)
+    while i < n:
+        c = s[i]
+        j = i
+        if "0" <= c <= "9":
+            while j < n and "0" <= s[j] <= "9":
+                j += 1
+            tokens += (j - i + 2) // 3
+        elif c.isalpha():
+            while j < n and s[j].isalpha():
+                j += 1
+            tokens += max(1, (j - i + 2) // 4)
+        elif c.isspace():
+            j += 1
+        else:
+            j += 1
+            tokens += 1
+        i = j
+    return tokens
+
+def _tok_est_str(s: str) -> int:
+    if not s:
+        return 1
+    return _tok_est(s) + (2 if needs_quote_raw(s, False, False) else 0)
+
+def _raw_affix(p: str) -> str:
+    return quote(p) if needs_quote_raw(p, False, True) else p
+
+def _digits(x: int) -> int:
+    return len(str(abs(x))) + (1 if x < 0 else 0)
+
+def snap_prefix(strs: List[str]) -> str:
+    """The Java codec's snapPrefix: the common prefix, cut after its last separator, or after a letter that every
+    value follows with a digit ('ORD-' in 'ORD-1', 'v' in 'v12')."""
+    lcp = strs[0]
+    for s in strs[1:]:
+        k, m = 0, min(len(lcp), len(s))
+        while k < m and lcp[k] == s[k]:
+            k += 1
+        if k == 0:
+            return ""
+        lcp = lcp[:k]
+    best = 0
+    for i, c in enumerate(lcp):
+        if c in BOUNDARY_SEPARATORS:
+            best = i + 1
+        elif c.isalpha() and all(len(s) > i + 1 and s[i + 1].isdigit() for s in strs):
+            best = i + 1
+    return lcp[:best]
+
+def _canonical_int(s: str) -> bool:
+    return 0 < len(s) <= 17 and s.isascii() and s.isdigit() and (len(s) == 1 or s[0] != "0")
+
+def optimize_leaf(f: 'Field', vals: List[Any]) -> bool:
+    """Choose a column form exactly as the Java codec does. Returns True when one was chosen."""
+    first = vals[0]
+    if all(deep_same(v, first) for v in vals) and (first is None or isinstance(first, (str, int, float, bool, list, dict))):
+        f.kind = CONST
+        f.const_val = first
+        return True
+    n = len(vals)
+    if n >= 4 and all(is_integer(v) for v in vals):
+        prev, deltas = 0, []
+        for v in vals:
+            deltas.append(v - prev)
+            prev = v
+        if all(-2 ** 63 <= d < 2 ** 63 for d in deltas) and all(-2 ** 63 <= v < 2 ** 63 for v in vals):
+            plain = sum((_digits(v) + 2) // 3 for v in vals)
+            dc = sum((_digits(d) + 2) // 3 for d in deltas)
+            if dc <= plain * 0.85:
+                f.kind = DELTA
+                f.delta = True
+                return True
+        return False
+    if not all(isinstance(v, str) for v in vals):
+        return False
+    distinct = list(dict.fromkeys(vals))
+    pfx = snap_prefix(vals)
+    sfx = snap_suffix(vals, len(pfx))
+    can_dict = n >= 4 and len(distinct) <= 99 and len(distinct) * 2 <= n
+    can_affix = n >= 3 and (len(pfx) >= 2 or len(sfx) >= 2)
+    if not can_dict and not can_affix:
+        return False
+    plain = sum(_tok_est_str(v) for v in vals)
+    best_cost, best = plain * 0.95, None
+    if can_dict:
+        dc = sum(_tok_est_str(k) + 1 for k in distinct) + n
+        if dc < best_cost:
+            best_cost, best = dc, "dict"
+    prefix_delta = False
+    if can_affix:
+        inner = [v[len(pfx):len(v) - len(sfx)] for v in vals]
+        pc = (_tok_est(_raw_affix(pfx)) + 1 if pfx else 0) + (_tok_est(_raw_affix(sfx)) + 1 if sfx else 0)
+        pc += sum(_tok_est_str(x) for x in inner)
+        pd = float("inf")
+        if not sfx and pfx and all(_canonical_int(x) for x in inner):
+            prev, ds = 0, []
+            for x in inner:
+                cur = int(x)
+                ds.append(cur - prev)
+                prev = cur
+            pd = _tok_est(_raw_affix(pfx)) + 2 + sum((_digits(d) + 2) // 3 for d in ds)
+        if pd < pc and pd < best_cost:
+            best_cost, best, prefix_delta = pd, "affix", True
+        elif pc < best_cost:
+            best_cost, best, prefix_delta = pc, "affix", False
+    if best == "dict":
+        f.kind = DICT
+        f.dict = distinct
+        f.dict_index = {k: i for i, k in enumerate(distinct)}
+        return True
+    if best == "affix":
+        f.kind = PREFIX
+        f.prefix = pfx or None
+        f.suffix = sfx or None
+        f.delta = prefix_delta
+        return True
+    return False
 
 # ------------------------------------------------------------------ table writer
 
@@ -475,6 +536,9 @@ def write_leaf(f: Field, v: Any, in_wrap: bool) -> str:
             diff = cur if f.prev is None else cur - f.prev
             f.prev = cur
             return str(diff)
+        if suf[:1] in ("~", "^"):
+            # Readers take a leading '~' as null and a lone '^' as "same as above" in affix columns too
+            return quote(suf)
         return write_raw_string(suf, in_wrap)
     if f.kind == DELTA:
         cur = int(v)

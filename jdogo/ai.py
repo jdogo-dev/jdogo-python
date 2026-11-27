@@ -35,7 +35,7 @@ def get_system_prompt_header() -> str:
 def wrap_tool_output(
     data: Any,
     max_tokens: Optional[int] = None,
-    mode: str = "compact",
+    mode: str = "auto",
     include_instruction: bool = True
 ) -> str:
     """
@@ -44,8 +44,9 @@ def wrap_tool_output(
     
     If `max_tokens` is specified and the encoded output exceeds the limit,
     the dataset is safely truncated with a schema summary notice.
-    When `mode` is 'auto' or 'legible' and `include_instruction` is True,
-    the payload is wrapped with the canonical instruction and row count label.
+    Modes: 'auto' (default) and 'legible' use the prompt layout measured in live model runs, with its
+    instruction when `include_instruction` is True; 'compact' writes the lossless 2.x document; 'typed'
+    adds the typed first line; 'v1' writes the old 1.x pipe format for consumers that cannot read 2.x.
     """
     if data is None:
         return "~"
@@ -70,10 +71,10 @@ def wrap_tool_output(
                 encoded = f"{head}{label}{encoded}"
         elif mode == "typed":
             encoded = typed_encode(data)
-        elif mode == "doc":
-            encoded = doc_encode(data)
-        else:
+        elif mode == "v1":
             encoded = compact_encode(data)
+        else:
+            encoded = doc_encode(data)
     else:
         encoded = str(data)
 
@@ -94,10 +95,10 @@ def wrap_tool_output(
                         sub_enc = f"{head}{label}{sub_enc}"
                 elif mode == "typed":
                     sub_enc = typed_encode(truncated)
-                elif mode == "doc":
-                    sub_enc = doc_encode(truncated)
-                else:
+                elif mode == "v1":
                     sub_enc = compact_encode(truncated)
+                else:
+                    sub_enc = doc_encode(truncated)
                 return f"{sub_enc}\n# [TRUNCATED: Showing {ratio} of {len(data)} records due to token limit]"
             else:
                 char_limit = int(max_tokens * 3.8)
@@ -105,7 +106,7 @@ def wrap_tool_output(
 
     return encoded
 
-def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str = "compact") -> str:
+def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str = "auto") -> str:
     """
     Utility for RAG context blocks: aggregates retrieved documents or facts into
     a single JDogo tabular context block with standard instruction header.
@@ -135,10 +136,11 @@ def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str 
         return f"{head}{label}{body}"
     elif mode == "typed":
         body = typed_encode(extracted)
-    elif mode == "doc":
-        body = doc_encode(extracted)
-    else:
+    elif mode == "v1":
         body = compact_encode(extracted)
+        return f"{JDOGO_LLM_INSTRUCTION}\n\n[CONTEXT DATA]:\n{body}"
+    else:
+        body = doc_encode(extracted)
 
     return f"{get_system_prompt_header()}\n\n[CONTEXT DATA]:\n{body}"
 
