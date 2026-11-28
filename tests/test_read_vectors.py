@@ -1,0 +1,24 @@
+"""The default reader (loads), shared with TypeScript parse and the Java mapper (read_vectors.json)."""
+import json
+import os
+import unittest
+
+import jdogo
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+V = json.load(open(os.path.join(ROOT, "read_vectors.json"), encoding="utf-8"))
+
+
+class ReadVectors(unittest.TestCase):
+    def test_loads(self):
+        for c in V["cases"]:
+            with self.subTest(c["name"]):
+                if c["expected"] == "error":
+                    with self.assertRaises(ValueError):
+                        jdogo.loads(c["text"])
+                else:
+                    self.assertEqual(jdogo.loads(c["text"]), c["expected"])
+
+
+if __name__ == "__main__":
+    unittest.main()

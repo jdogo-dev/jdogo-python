@@ -16,7 +16,10 @@ from . import context
 from . import providers
 from . import legible
 from .legible import encode_legible_keys, encode_legible_keys_dense, instruction_for, format_prompt, is_plain_table
-from .optimizer import estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call, JDOGO_LLM_INSTRUCTION
+from .optimizer import (
+    estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call,
+    JDOGO_LLM_INSTRUCTION, optimize, OptimizationResult
+)
 from .adapters import (
     JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function, jdogo_tool,
     from_dataframe, to_dataframe, dataframe_to_schema_card, JDogoAccessor, register_pandas_accessor
@@ -29,6 +32,7 @@ from .ai import (
     COMPUTE_INSTRUCTION, COMPUTE_ROUTING_INSTRUCTION, is_need_rows, is_group_by_query,
     ask, AskResult
 )
+from .compute import verify_result
 from .middleware import jdogo_response, jdogo_flask_response, JDogoFastAPIMiddleware
 def cli_main():
     """CLI entrypoint."""
@@ -82,23 +86,20 @@ def encode_readable(obj: Any) -> str:
 def loads(s: str, format: str = "auto") -> Any:
     """Deserialize JDogo text to a Python object.
 
-    format "auto" (default) reads typed (!JDOGO/2) and document text, and falls back to the
-    1.x format when the text is not a valid document, so text written by older versions still
-    loads. Pass "v1" to force the 1.x reader, or "doc" to refuse anything but the document format.
+    format "auto" (default) reads typed (!JDOGO/2) and document text (which includes any JSON).
+    Text written by 1.x still loads: when it is not a valid document and carries a 1.x marker
+    (a '@' header with '|'-separated rows), the 1.x reader is used. Anything else that does not
+    parse raises ValueError; it is never turned into made-up values. Pass "v1" to force the 1.x reader, or "doc" to refuse anything but the document format.
     """
     f = format.lower()
     if f in ("v1", "legacy"):
         return compact_decode(s)
-    if s.strip().startswith("!JDOGO/2"):
-        return typed_decode(s)
     if f == "doc":
-        return doc_decode(s)
+        return doc_decode(s[1:] if s.startswith("\ufeff") else s)
     if f != "auto":
         raise ValueError(f"unknown format {format!r}: use auto, doc or v1")
-    try:
-        return doc_decode(s)
-    except (ValueError, IndexError, KeyError, TypeError):
-        return compact_decode(s)
+    from ._read import read
+    return read(s)
 
 def dump(obj: Any, fp: IO[str], mode: str = "compact") -> None:
     """Serialize obj as a JDogo formatted stream to fp."""
@@ -166,6 +167,7 @@ __all__ = [
     "format_compute_prompt",
     "parse_compute_answer",
     "run_compute",
+    "verify_result",
     "jdogo_response",
     "jdogo_flask_response",
     "JDogoFastAPIMiddleware",
