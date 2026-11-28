@@ -156,5 +156,32 @@ class TestAsk(unittest.TestCase):
             ask(it["question"], it["data"], mock_llm, fallback_enabled=False)
             self.assertEqual(sent_prompts[0], format_routing_prompt(it["question"], it["data"]), f"Byte mismatch on {it['id']}")
 
+    def test_ask_grounded_compute_row_refs_and_check(self):
+        data_with_ids = [
+            {"id": "USR-101", "dept": "Engineering", "salary": 150000, "active": True},
+            {"id": "USR-102", "dept": "Engineering", "salary": 90000, "active": True},
+            {"id": "USR-103", "dept": "Legal", "salary": 180000, "active": False},
+            {"id": "USR-104", "dept": "Sales", "salary": 120000, "active": True},
+        ]
+        res = ask("How many engineers?", data_with_ids, lambda p: 'count where dept = "Engineering"')
+        self.assertEqual(res.route, "compute")
+        self.assertEqual(res.answer, 2.0)
+        self.assertEqual(res.matched_rows, 2)
+        self.assertEqual(res.row_refs, ["USR-101", "USR-102"])
+        self.assertEqual(res.check, "passed")
+
+        # Fallback index when no id column exists
+        data_no_ids = [
+            {"dept": "Engineering", "salary": 150000},
+            {"dept": "Legal", "salary": 180000},
+            {"dept": "Engineering", "salary": 90000},
+        ]
+        res2 = ask("How many engineers?", data_no_ids, lambda p: 'count where dept = "Engineering"')
+        self.assertEqual(res2.route, "compute")
+        self.assertEqual(res2.answer, 2.0)
+        self.assertEqual(res2.matched_rows, 2)
+        self.assertEqual(res2.row_refs, [0, 2])
+        self.assertEqual(res2.check, "passed")
+
 if __name__ == "__main__":
     unittest.main()

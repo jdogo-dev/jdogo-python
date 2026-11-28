@@ -7,6 +7,7 @@ Zero execution of model text (no eval/exec).
 
 from typing import Any, Dict, List, Optional, Tuple, Set, Union
 import json
+import math
 import re
 
 COMPUTE_INSTRUCTION = (
@@ -822,32 +823,79 @@ def _collect_aggregate_values(row: Any, agg_path: List[str], cond: Optional[Cond
 MAX_DATASET_ROWS = 1_000_000
 
 
+def _find_id_column(data: Any, id_column: Optional[str] = None) -> Optional[str]:
+    """Finds or validates the top-level unique ID column for grounding."""
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        if id_column is not None:
+            raise ValueError(f"id_column '{id_column}' not found in data")
+        return None
+    cols = list(data[0].keys())
+    if id_column is not None:
+        if id_column not in cols:
+            raise ValueError(f"id_column '{id_column}' not found in data")
+        return id_column
+    for c in cols:
+        c_lower = c.lower()
+        if c_lower == "id" or c_lower.endswith("_id") or c.endswith("Id"):
+            vals = [row.get(c) for row in data]
+            if any(v is None or v == "" or (isinstance(v, float) and math.isnan(v)) for v in vals):
+                continue
+            str_vals = [str(v) for v in vals]
+            if len(set(str_vals)) == len(data):
+                return c
+    return None
+
+find_id_column = _find_id_column
+
+
+def _success_res(value: Any, matched_rows: int, row_refs: List[Any], row_refs_capped: bool) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "value": value,
+        "matched_rows": matched_rows,
+        "row_refs": row_refs,
+        "row_refs_capped": row_refs_capped,
+        "error": None
+    }
+
+
+def _fail_res(error: str) -> Dict[str, Any]:
+    return {
+        "ok": False,
+        "value": None,
+        "matched_rows": 0,
+        "row_refs": [],
+        "row_refs_capped": False,
+        "error": error
+    }
+
+
 def run_compute(expr: str, data: Any) -> Dict[str, Any]:
     """
     Safely parses and evaluates a query expression over data.
-    Returns: {"ok": bool, "value": number | None, "error": str | None}
+    Returns: {"ok": bool, "value": number | None, "matched_rows": int, "row_refs": list, "row_refs_capped": bool, "error": str | None}
     """
     if not isinstance(data, list):
         if isinstance(data, dict):
             data = [data]
         else:
-            return {"ok": False, "value": None, "error": "Data must be a list of records"}
+            return _fail_res("Data must be a list of records")
 
     if len(data) > MAX_DATASET_ROWS:
-        return {"ok": False, "value": None, "error": "Dataset exceeds maximum limit of 1,000,000 rows"}
+        return _fail_res("Dataset exceeds maximum limit of 1,000,000 rows")
 
     if not isinstance(expr, str) or len(expr) > 2000:
-        return {"ok": False, "value": None, "error": "Expression too long"}
+        return _fail_res("Expression too long")
 
     try:
         query = parse_expression(expr)
     except ParseError as e:
         err_msg = str(e)
         if err_msg in ("Expression too long", "Expression nested too deeply"):
-            return {"ok": False, "value": None, "error": err_msg}
-        return {"ok": False, "value": None, "error": f"Parse error: {err_msg}"}
+            return _fail_res(err_msg)
+        return _fail_res(f"Parse error: {err_msg}")
     except Exception as e:
-        return {"ok": False, "value": None, "error": f"Parse error: {str(e)}"}
+        return _fail_res(f"Parse error: {str(e)}")
 
     return _evaluate(query, data)
 
@@ -861,13 +909,13 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
         # Empty data handling
         if not data:
             if agg_name in ("count", "count_distinct", "sum"):
-                return {"ok": True, "value": 0, "error": None}
+                return _success_res(0, 0, [], False)
             if agg_name in ("avg", "min", "max", "median"):
-                return {"ok": True, "value": None, "error": None}
+                return _success_res(None, 0, [], False)
             if agg_name == "group_by":
                 g = query.agg
                 many = g.rank_all or g.having is not None or (g.limit or 1) > 1
-                return {"ok": True, "value": [] if many else None, "error": None}
+                return _success_res([] if many else None, 0, [], False)
 
         # Validate all referenced paths against dataset
         paths_to_validate = []
@@ -883,19 +931,29 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
         for p in paths_to_validate:
             _validate_path(p, data)
 
-        # Filter matching rows
+        # Filter matching rows and collect row identifiers
+        id_col = _find_id_column(data)
         matching_rows = []
-        for row in data:
+        matching_refs = []
+        for idx, row in enumerate(data):
             if query.cond is None or _eval_cond(query.cond, row):
                 matching_rows.append(row)
+                if id_col is not None and isinstance(row, dict) and id_col in row:
+                    matching_refs.append(row[id_col])
+                else:
+                    matching_refs.append(idx)
+
+        matched_rows = len(matching_rows)
+        row_refs = matching_refs[:1000]
+        row_refs_capped = matched_rows > 1000
 
         if agg_name == "count":
-            return {"ok": True, "value": len(matching_rows), "error": None}
+            return _success_res(matched_rows, matched_rows, row_refs, row_refs_capped)
 
         if agg_name == "count_distinct":
             agg_path = query.agg.path
             if not agg_path:
-                return {"ok": False, "value": None, "error": "count distinct requires column path"}
+                return _fail_res("count distinct requires column path")
             unique_vals = set()
             for r in matching_rows:
                 vals = _collect_aggregate_values(r, agg_path, query.cond)
@@ -904,7 +962,7 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
                         if isinstance(v, float) and v.is_integer():
                             v = int(v)
                         unique_vals.add((type(v), v))
-            return {"ok": True, "value": len(unique_vals), "error": None}
+            return _success_res(len(unique_vals), matched_rows, row_refs, row_refs_capped)
 
         if isinstance(query.agg, GroupBy):
             groups: Dict[Any, List[Any]] = {}
@@ -917,7 +975,7 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
                         groups[g_val].append(r)
 
             if not groups:
-                return {"ok": True, "value": None, "error": None}
+                return _success_res(None, matched_rows, row_refs, row_refs_capped)
 
             sub_agg_name = query.agg.agg.name
             sub_agg_path = query.agg.agg.path
@@ -933,7 +991,7 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
                         for v in row_vals:
                             if v is not None:
                                 if not isinstance(v, (int, float)) or isinstance(v, bool):
-                                    return {"ok": False, "value": None, "error": f"Non-numeric value in {sub_agg_name}: {v}"}
+                                    return _fail_res(f"Non-numeric value in {sub_agg_name}: {v}")
                                 vals.append(float(v))
                     if not vals:
                         score = 0.0 if sub_agg_name == "sum" else None
@@ -949,20 +1007,20 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
             if g.having is not None:
                 op, bound = g.having
                 keys = [k for (score, _i, k) in group_scores if _compare_values(score, op, bound)]
-                return {"ok": True, "value": keys, "error": None}
+                return _success_res(keys, matched_rows, row_refs, row_refs_capped)
             if g.rank_all:
                 ordered = sorted(group_scores, key=lambda item: (-item[0], item[1]))
-                return {"ok": True, "value": [k for (_s, _i, k) in ordered], "error": None}
+                return _success_res([k for (_s, _i, k) in ordered], matched_rows, row_refs, row_refs_capped)
             if g.limit and g.limit > 1:
                 sign = -1 if g.order == "top" else 1
                 ordered = sorted(group_scores, key=lambda item: (sign * item[0], item[1]))
                 if len(ordered) > g.limit and abs(ordered[g.limit - 1][0] - ordered[g.limit][0]) < 1e-9:
                     tied = [str(k) for (sc, _i, k) in ordered if abs(sc - ordered[g.limit - 1][0]) < 1e-9]
-                    return {"ok": False, "value": None, "error": f"Tie at position {g.limit} between groups: {', '.join(tied)}"}
-                return {"ok": True, "value": [k for (_s, _i, k) in ordered[: g.limit]], "error": None}
+                    return _fail_res(f"Tie at position {g.limit} between groups: {', '.join(tied)}")
+                return _success_res([k for (_s, _i, k) in ordered[: g.limit]], matched_rows, row_refs, row_refs_capped)
 
             if not group_scores:
-                return {"ok": True, "value": None, "error": None}
+                return _success_res(None, matched_rows, row_refs, row_refs_capped)
 
             if query.agg.order == "top":
                 group_scores.sort(key=lambda item: -item[0])
@@ -974,14 +1032,14 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
             if len(tied) > 1:
                 tied_sorted = sorted(tied, key=lambda item: item[1])
                 tied_keys_str = ", ".join(str(item[2]) for item in tied_sorted)
-                return {"ok": False, "value": None, "error": f"Tie between groups: {tied_keys_str}"}
+                return _fail_res(f"Tie between groups: {tied_keys_str}")
 
-            return {"ok": True, "value": group_scores[0][2], "error": None}
+            return _success_res(group_scores[0][2], matched_rows, row_refs, row_refs_capped)
 
         # Gather values for numeric aggregates
         agg_path = query.agg.path
         if not agg_path:
-            return {"ok": False, "value": None, "error": f"Aggregate '{agg_name}' requires path"}
+            return _fail_res(f"Aggregate '{agg_name}' requires path")
 
         values = []
         for r in matching_rows:
@@ -989,38 +1047,38 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
             for v in vals:
                 if v is not None:
                     if not isinstance(v, (int, float)) or isinstance(v, bool):
-                        return {"ok": False, "value": None, "error": f"Non-numeric value in {agg_name}: {v}"}
+                        return _fail_res(f"Non-numeric value in {agg_name}: {v}")
                     values.append(v)
 
         if agg_name == "sum":
             res = sum(values) if values else 0
-            return {"ok": True, "value": res, "error": None}
+            return _success_res(res, matched_rows, row_refs, row_refs_capped)
         if agg_name == "avg":
             if not values:
-                return {"ok": True, "value": None, "error": None}
-            return {"ok": True, "value": sum(values) / len(values), "error": None}
+                return _success_res(None, matched_rows, row_refs, row_refs_capped)
+            return _success_res(sum(values) / len(values), matched_rows, row_refs, row_refs_capped)
         if agg_name == "min":
             if not values:
-                return {"ok": True, "value": None, "error": None}
-            return {"ok": True, "value": min(values), "error": None}
+                return _success_res(None, matched_rows, row_refs, row_refs_capped)
+            return _success_res(min(values), matched_rows, row_refs, row_refs_capped)
         if agg_name == "max":
             if not values:
-                return {"ok": True, "value": None, "error": None}
-            return {"ok": True, "value": max(values), "error": None}
+                return _success_res(None, matched_rows, row_refs, row_refs_capped)
+            return _success_res(max(values), matched_rows, row_refs, row_refs_capped)
         if agg_name == "median":
             if not values:
-                return {"ok": True, "value": None, "error": None}
+                return _success_res(None, matched_rows, row_refs, row_refs_capped)
             ordered = sorted(values)
             mid = len(ordered) // 2
             med = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-            return {"ok": True, "value": med, "error": None}
+            return _success_res(med, matched_rows, row_refs, row_refs_capped)
 
-        return {"ok": False, "value": None, "error": f"Unknown aggregate {agg_name}"}
+        return _fail_res(f"Unknown aggregate {agg_name}")
 
     except EvalError as e:
-        return {"ok": False, "value": None, "error": str(e)}
+        return _fail_res(str(e))
     except Exception as e:
-        return {"ok": False, "value": None, "error": f"Evaluation error: {str(e)}"}
+        return _fail_res(f"Evaluation error: {str(e)}")
 
 
 def _evaluate_ratio(r: Ratio, data: List[Any]) -> Dict[str, Any]:
@@ -1037,11 +1095,16 @@ def _evaluate_ratio(r: Ratio, data: List[Any]) -> Dict[str, Any]:
     num_value = num.get("value")
     for v in (num_value, den_value):
         if v is None or not isinstance(v, (int, float)) or isinstance(v, bool):
-            return {"ok": False, "value": None, "error": f"{r.name} needs numeric parts, got {v!r}"}
+            return _fail_res(f"{r.name} needs numeric parts, got {v!r}")
     if den_value == 0:
-        return {"ok": False, "value": None, "error": f"{r.name}: the denominator is 0"}
+        return _fail_res(f"{r.name}: the denominator is 0")
     value = num_value / den_value
-    return {"ok": True, "value": value * 100 if r.percent else value, "error": None}
+    return _success_res(
+        value * 100 if r.percent else value,
+        num.get("matched_rows", 0),
+        num.get("row_refs", []),
+        num.get("row_refs_capped", False)
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -34,6 +34,12 @@ class TestComputeConformance(unittest.TestCase):
                             self.assertAlmostEqual(res["value"], exp["value"], places=5, msg=f"[{name}] value mismatch on {expr}")
                         else:
                             self.assertEqual(res["value"], exp["value"], f"[{name}] value mismatch on {expr}")
+                        if "matched_rows" in exp:
+                            self.assertEqual(res.get("matched_rows"), exp["matched_rows"], f"[{name}] matched_rows mismatch")
+                        if "row_refs" in exp:
+                            self.assertEqual(res.get("row_refs"), exp["row_refs"], f"[{name}] row_refs mismatch")
+                        if "row_refs_capped" in exp:
+                            self.assertEqual(res.get("row_refs_capped"), exp["row_refs_capped"], f"[{name}] row_refs_capped mismatch")
                     else:
                         self.assertIsNotNone(res["error"], f"[{name}] expected error on {expr}")
                         if exp.get("error_contains"):
