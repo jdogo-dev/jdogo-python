@@ -1150,7 +1150,11 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
 
 
 def _decode(text: str, max_depth: int, max_collection: int) -> Any:
+    if text.startswith('\ufeff'):
+        text = text[1:]  # a byte-order mark is not part of the document (RFC 8259 lets readers ignore it)
     s = text.rstrip('\r\n')
+    if not s.strip(' \t\r\n'):
+        s = ''  # whitespace only reads as nothing, like empty text
     if not s:
         return None
 
@@ -1226,6 +1230,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
         c.expect('\n')
         if len(result_map) >= c.max_collection:
             raise ValueError("Maximum collection size exceeded")
+        skip_ws(c)
         key = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, False)  # like Java readRaw: ':' is text
         row = {}
         parse_fields(c, fields, row, [True], False)
@@ -1235,7 +1240,11 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
 
 def iter_decode(text: str, max_depth: int = 64) -> Any:
     """Stream rows from a JDogo document one by one without buffering the entire collection."""
+    if text.startswith('\ufeff'):
+        text = text[1:]  # a byte-order mark is not part of the document (RFC 8259 lets readers ignore it)
     s = text.rstrip('\r\n')
+    if not s.strip(' \t\r\n'):
+        s = ''  # whitespace only reads as nothing, like empty text
     if not s:
         return
     c = Cursor(s, max_depth, 100_000_000)
@@ -1339,6 +1348,7 @@ def iter_decode(text: str, max_depth: int = 64) -> Any:
 
     while not c.eof():
         c.expect('\n')
+        skip_ws(c)
         key = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, False)  # like Java readRaw: ':' is text
         row_dict = {}
         parse_fields(c, fields, row_dict, [True], False)

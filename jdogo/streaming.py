@@ -28,8 +28,8 @@ class JDogoStreamReader:
             return
         for line in self.stream:
             # Only the line ending is removed: spaces at either end are part of keys and values.
-            line = line.rstrip("\r\n")
-            if not line:
+            line = line.rstrip("\r\n").lstrip("\ufeff")
+            if not line.strip(" \t"):
                 continue
             if not line.startswith("@"):
                 raise ValueError(f"Invalid JDogo header: {line[:80]}")

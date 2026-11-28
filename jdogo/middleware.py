@@ -25,13 +25,11 @@ def is_jdogo_media_type(media_type: Optional[str]) -> bool:
 
 def parse_jdogo_body(body_bytes: bytes, content_type: Optional[str] = None) -> Any:
     text = body_bytes.decode("utf-8")
-    if (content_type and "typed" in content_type) or text.strip().startswith("!JDOGO/2"):
-        return typed_decode(text)
-    # 2.x document first (it also reads plain JSON); the 1.x format is a fallback for old clients
-    try:
-        return doc_decode(text)
-    except (ValueError, IndexError, KeyError, TypeError):
-        return compact_decode(text)
+    if content_type and "typed" in content_type:
+        return typed_decode(text[1:] if text.startswith("\ufeff") else text)
+    # 2.x document first (it also reads plain JSON); 1.x only for text that carries 1.x markers
+    from ._read import read
+    return read(text)
 
 def format_jdogo_body(data: Any, mode: str = "compact") -> str:
     if mode == "typed":
