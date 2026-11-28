@@ -108,5 +108,40 @@ class TestJDogoDocCodec(unittest.TestCase):
         self.assertIn("^", enc)
         self.assertEqual(jdogo.doc_decode(enc), data)
 
+    def test_security_decoder_cases(self):
+        # 1. Lone surrogate
+        s = jdogo.doc_decode('"\\ud800"')
+        self.assertEqual(s, '\ud800')
+
+        # 2. Invalid UTF-8: the decoder takes text, and the one place the SDK turns bytes into text (the HTTP
+        #    middleware) decodes strictly, so invalid or overlong sequences fail instead of becoming U+FFFD
+        from jdogo.middleware import parse_jdogo_body
+        for bad in (b'"\xc0\xaf"', b'"\xff"', b'"\xed\xa0\x80"', b'"a\xe2\x82"'):
+            with self.assertRaises(ValueError):
+                parse_jdogo_body(bad, "application/jdogo")
+        self.assertEqual(parse_jdogo_body('"é😀"'.encode("utf-8"), "application/jdogo"), "é😀")
+        with self.assertRaises(TypeError):
+            jdogo.doc_decode(b"@a\n1")  # bytes are not text: decode them first
+
+        # 3. \u0000 in string and key
+        sn = jdogo.doc_decode('"\\u0000"')
+        self.assertEqual(sn, '\0')
+        kn = jdogo.doc_decode('{"\\u0000":1}')
+        self.assertEqual(kn['\0'], 1)
+
+        # 4. 10 MB string
+        big = '"' + ('a' * 10_000_000) + '"'
+        s10 = jdogo.doc_decode(big)
+        self.assertEqual(len(s10), 10_000_000)
+
+        # 5. 64 and 65 levels of nesting
+        d64 = ('[' * 64) + '1' + (']' * 64)
+        d65 = ('[' * 65) + '1' + (']' * 65)
+        self.assertIsNotNone(jdogo.doc_decode(d64))
+        with self.assertRaises(ValueError) as ctx:
+            jdogo.doc_decode(d65)
+        self.assertIn("depth", str(ctx.exception).lower())
+
 if __name__ == "__main__":
     unittest.main()
+

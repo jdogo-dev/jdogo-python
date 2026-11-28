@@ -819,6 +819,9 @@ def _collect_aggregate_values(row: Any, agg_path: List[str], cond: Optional[Cond
     return _get_path_values(row, agg_path)
 
 
+MAX_DATASET_ROWS = 1_000_000
+
+
 def run_compute(expr: str, data: Any) -> Dict[str, Any]:
     """
     Safely parses and evaluates a query expression over data.
@@ -829,6 +832,9 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
             data = [data]
         else:
             return {"ok": False, "value": None, "error": "Data must be a list of records"}
+
+    if len(data) > MAX_DATASET_ROWS:
+        return {"ok": False, "value": None, "error": "Dataset exceeds maximum limit of 1,000,000 rows"}
 
     if not isinstance(expr, str) or len(expr) > 2000:
         return {"ok": False, "value": None, "error": "Expression too long"}
