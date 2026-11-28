@@ -87,5 +87,37 @@ class TestComputeConformance(unittest.TestCase):
         self.assertFalse(is_need_rows(None))
         self.assertFalse(is_need_rows(""))
 
+    def test_compute_limits(self):
+        # 1. 10,000 character expression rejected quickly
+        long_expr = "count where " + " and ".join(["active = true"] * 600)  # > 10,000 chars
+        self.assertGreater(len(long_expr), 10000)
+        res_long = run_compute(long_expr, [{"active": True}])
+        self.assertFalse(res_long["ok"])
+        self.assertEqual(res_long["error"], "Expression too long")
+
+        # 2. Deeply nested expression rejected quickly
+        deep_expr = "count where " + "(" * 33 + "active = true" + ")" * 33
+        res_deep = run_compute(deep_expr, [{"active": True}])
+        self.assertFalse(res_deep["ok"])
+        self.assertEqual(res_deep["error"], "Expression nested too deeply")
+
+        # 3. Dataset > 1,000,000 rows fails with clear error
+        huge_data = [{"active": True}] * 1_000_001
+        res_huge = run_compute("count", huge_data)
+        self.assertFalse(res_huge["ok"])
+        self.assertEqual(res_huge["error"], "Dataset exceeds maximum limit of 1,000,000 rows")
+
+        # 4. A filtered aggregate over 1,000,000 rows finishes within a fixed time
+        #    (about 3.5 s on a developer machine; the bound leaves room for slow CI runners)
+        import time
+        million_data = [{"active": True, "qty": i % 7} for i in range(1_000_000)]
+        t0 = time.perf_counter()
+        res_million = run_compute("sum(qty) where active = true", million_data)
+        elapsed = time.perf_counter() - t0
+        self.assertTrue(res_million["ok"])
+        self.assertEqual(res_million["value"], sum(i % 7 for i in range(1_000_000)))
+        self.assertLess(elapsed, 15.0, f"1M-row filtered sum took {elapsed:.1f}s")
+
 if __name__ == "__main__":
     unittest.main()
+
