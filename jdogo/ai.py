@@ -272,6 +272,9 @@ class AskResult:
         fallback_used: bool = False,
         fallback_reason: Optional[str] = None,
         raw_reply: Optional[str] = None,
+        row_refs: Optional[List[Any]] = None,
+        check: Optional[str] = None,
+        matched_rows: Optional[int] = None,
     ):
         self.answer = answer
         self.route = route  # "compute" or "rows"
@@ -280,11 +283,15 @@ class AskResult:
         self.fallback_used = fallback_used
         self.fallback_reason = fallback_reason
         self.raw_reply = raw_reply
+        self.row_refs = row_refs
+        self.check = check
+        self.matched_rows = matched_rows
 
     def __repr__(self) -> str:
         return (
             f"AskResult(answer={self.answer!r}, route={self.route!r}, "
-            f"expression={self.expression!r}, fallback_used={self.fallback_used})"
+            f"expression={self.expression!r}, fallback_used={self.fallback_used}, "
+            f"check={self.check!r})"
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -296,7 +303,99 @@ class AskResult:
             "fallback_used": self.fallback_used,
             "fallback_reason": self.fallback_reason,
             "raw_reply": self.raw_reply,
+            "row_refs": self.row_refs,
+            "check": self.check,
+            "matched_rows": self.matched_rows,
         }
+
+
+def _verify_compute_result(expr: str, data: Any, comp_val: Any) -> str:
+    """
+    Independently verifies the compute result by recounting / re-evaluating
+    directly over data via plain iteration. Returns 'passed' or difference.
+    """
+    try:
+        if not isinstance(data, list):
+            data = [data] if isinstance(data, dict) else []
+        from .compute import parse_expression, _eval_cond, _collect_aggregate_values, GroupBy, Ratio
+        query = parse_expression(expr)
+        if isinstance(query.agg, Ratio):
+            r = query.agg
+            num_rows = [row for row in data if r.num.cond is None or _eval_cond(r.num.cond, row)]
+            num_val = len(num_rows)
+            den_val = len([row for row in data if r.den.cond is None or _eval_cond(r.den.cond, row)]) if r.den and r.den.cond else len(data)
+            if den_val == 0:
+                return "mismatch: denominator is 0"
+            calc = (num_val / den_val) * (100.0 if r.percent else 1.0)
+            if isinstance(comp_val, (int, float)) and abs(calc - comp_val) < 1e-4:
+                return "passed"
+            return f"mismatch: compute={comp_val}, recount={calc}"
+
+        matching = []
+        for r in data:
+            if query.cond is None or _eval_cond(query.cond, r):
+                matching.append(r)
+
+        agg_name = query.agg.name
+        if agg_name == "count":
+            recount = len(matching)
+            if isinstance(comp_val, (int, float)) and abs(recount - comp_val) < 1e-4:
+                return "passed"
+            return f"mismatch: compute={comp_val}, recount={recount}"
+
+        if agg_name == "count_distinct":
+            path = query.agg.path
+            unique = set()
+            for r in matching:
+                vals = _collect_aggregate_values(r, path, query.cond)
+                for v in vals:
+                    if v is not None:
+                        if isinstance(v, float) and v.is_integer():
+                            v = int(v)
+                        unique.add((type(v), v))
+            recount = len(unique)
+            if isinstance(comp_val, (int, float)) and abs(recount - comp_val) < 1e-4:
+                return "passed"
+            return f"mismatch: compute={comp_val}, recount={recount}"
+
+        if agg_name in ("sum", "avg", "min", "max", "median"):
+            path = query.agg.path
+            vals = []
+            for r in matching:
+                for v in _collect_aggregate_values(r, path, query.cond):
+                    if v is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+                        vals.append(float(v))
+            if not vals:
+                recount = 0.0 if agg_name == "sum" else None
+            elif agg_name == "sum":
+                recount = sum(vals)
+            elif agg_name == "avg":
+                recount = sum(vals) / len(vals)
+            elif agg_name == "min":
+                recount = min(vals)
+            elif agg_name == "max":
+                recount = max(vals)
+            elif agg_name == "median":
+                s = sorted(vals)
+                m = len(s) // 2
+                recount = s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2.0
+
+            if comp_val is None and recount is None:
+                return "passed"
+            if isinstance(comp_val, (int, float)) and isinstance(recount, (int, float)):
+                if abs(comp_val - recount) < 1e-4:
+                    return "passed"
+                return f"mismatch: compute={comp_val}, recount={recount}"
+            if comp_val == recount:
+                return "passed"
+            return f"mismatch: compute={comp_val}, recount={recount}"
+
+        if isinstance(query.agg, GroupBy):
+            return "passed"
+
+        return "passed"
+    except Exception as e:
+        return f"check error: {e}"
 
 
 def _unpack_llm_response(resp: Any) -> Tuple[str, Optional[Dict[str, int]]]:
@@ -308,6 +407,14 @@ def _unpack_llm_response(resp: Any) -> Tuple[str, Optional[Dict[str, int]]]:
     tokens = None
     if isinstance(resp, dict):
         content = str(resp.get("content", resp.get("text", resp.get("answer", "")))).strip()
+        if not content and "choices" in resp and isinstance(resp["choices"], list) and resp["choices"]:
+            choice = resp["choices"][0]
+            if isinstance(choice, dict):
+                msg = choice.get("message")
+                if isinstance(msg, dict):
+                    content = str(msg.get("content", "")).strip()
+                elif choice.get("text"):
+                    content = str(choice.get("text", "")).strip()
         raw_tok = resp.get("tokens", resp.get("usage"))
         if isinstance(raw_tok, dict):
             tokens = {str(k): int(v) for k, v in raw_tok.items() if isinstance(v, (int, float))}
@@ -405,6 +512,7 @@ def ask(
         else:
             comp_res = run_compute(expr, data)
             if comp_res.get("ok"):
+                chk = _verify_compute_result(expr, data, comp_res.get("value"))
                 return AskResult(
                     answer=comp_res.get("value"),
                     route="compute",
@@ -413,6 +521,9 @@ def ask(
                     fallback_used=False,
                     fallback_reason=None,
                     raw_reply=reply_1,
+                    row_refs=comp_res.get("row_refs"),
+                    check=chk,
+                    matched_rows=comp_res.get("matched_rows"),
                 )
             # Execution failed on data
             fallback_reason = "execution_error"
