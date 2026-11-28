@@ -81,7 +81,7 @@ class MalformedInputTest(unittest.TestCase):
            "[" * 100_000, "@a{" * 20_000 + "b",
            # verification pass: '@=' without its row, trailing comma in an object, overflow to infinity, empty names
            "@=val", "@=a=1", "{a:1,}", "{k:x{,}y:z}", "1e707", "[1e400]", "@", "@{}", "@a{}", "@,b\n1,2",
-           "@a+\n1\n+5", "@a+\n1\n5_0", "@a+\n1\n 5", '"\\u+001"', "@a[]?{b}\n[(1);]", "@a[]?{b}\n[;;]", "@a[]?{b}\n[x]",
+           "@a+\n1\n+5", "@a+\n1\n5_0", '"\\u+001"', "@a[]?{b}\n[(1);]", "@a[]?{b}\n[;;]", "@a[]?{b}\n[x]",
            "@a+\n99999999999999999999", "@a+\n9223372036854775807\n1", "@a@x\n" + "1" * 12]
 
     def test_bad_input_raises_value_error(self):
@@ -107,7 +107,7 @@ class StreamReaderTest(unittest.TestCase):
     def test_matches_decode(self):
         import io
         from jdogo.streaming import JDogoStreamReader
-        for text in ["@ \nA\nA0000", "@a,id= \n1\n2", "@v\n X\nY \n\" \""]:
+        for text in ['@" "\nA\nA0000', '@a,id=" "\n1\n2', "@v\n X\nY \n\" \"", "@a, b\n 1 , x y \n2,[ p , q ]"]:
             with self.subTest(text=text):
                 self.assertEqual(list(JDogoStreamReader(io.StringIO(text))), doc_decode(text))
 

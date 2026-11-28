@@ -105,8 +105,12 @@ def unsafe_char(ch: str, in_wrap: bool) -> bool:
     return (code < 0x20 or ch in (',', '[', ']', '{', '}', '"', '\\', ';')
             or (in_wrap and ch in ('(', ')')))
 
+def edge_space(s: str) -> bool:
+    """Leading or trailing space or tab: readers ignore whitespace around unquoted text, as JSON does."""
+    return s[0] in ' \t' or s[-1] in ' \t'
+
 def needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
-    if not s:
+    if not s or edge_space(s):
         return True
     for ch in s:
         if unsafe_char(ch, in_wrap) or (prefix and ch in '+$^'):
@@ -114,7 +118,7 @@ def needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
     return False
 
 def needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
-    if not s:
+    if not s or edge_space(s):
         return True
     if top and s[0] == '@':
         return True
@@ -139,7 +143,7 @@ def write_string(s: str, in_wrap: bool, top: bool) -> str:
 UNSAFE_KEY_CHARS = frozenset(',[]{}()"\\;=:@?+^$')
 
 def write_key(k: str) -> str:
-    if not k:
+    if not k or edge_space(k):
         return quote(k)
     for ch in k:
         if ord(ch) < 0x20 or ch in UNSAFE_KEY_CHARS:
@@ -649,6 +653,14 @@ class Cursor:
     def leave(self) -> None:
         self.depth -= 1
 
+def skip_ws(c: "Cursor", newlines: bool = False) -> None:
+    """Whitespace between tokens means nothing, as in JSON: spaces and tabs, and line breaks inside brackets."""
+    s, n, p = c.s, len(c.s), c.p
+    while p < n and (s[p] == ' ' or s[p] == '\t' or (newlines and (s[p] == '\n' or s[p] == '\r'))):
+        p += 1
+    c.p = p
+
+
 def parse_quoted(c: Cursor) -> str:
     c.expect('"')
     start = c.p - 1
@@ -675,7 +687,7 @@ def parse_token(c: Cursor, in_wrap: bool) -> str:
         if c.peek() in stop_chars:
             break
         c.p += 1
-    return c.s[start:c.p]
+    return c.s[start:c.p].rstrip(' \t')
 
 def parse_value_token(c: Cursor, in_wrap: bool) -> str:
     """A bare value runs to the next ',', ']', '}', ';' or line end (and ')' inside a wrap), as in Java:
@@ -688,9 +700,29 @@ def parse_value_token(c: Cursor, in_wrap: bool) -> str:
         if c.peek() in stop_chars:
             break
         c.p += 1
-    return c.s[start:c.p]
+    return c.s[start:c.p].rstrip(' \t')
 
-def parse_value(c: Cursor, in_wrap: bool) -> Any:
+_WS = ' \t\r\n'
+
+
+def _starts_with_header(s: str) -> bool:
+    """Whether the first non-whitespace character is '@', without copying the text."""
+    for ch in s:
+        if ch not in _WS:
+            return ch == '@'
+    return False
+
+
+def parse_value(c: Cursor, in_wrap: bool, newlines: bool = False) -> Any:
+    """One value, with the whitespace around it skipped (line breaks too when ``newlines``, inside brackets)."""
+    if c.p < len(c.s) and c.s[c.p] in _WS:
+        skip_ws(c, newlines)
+    v = _parse_value(c, in_wrap)
+    if v is not ABSENT and c.p < len(c.s) and c.s[c.p] in _WS:
+        skip_ws(c, newlines)
+    return v
+
+def _parse_value(c: Cursor, in_wrap: bool) -> Any:
     if c.eof():
         return ABSENT
     ch = c.peek()
@@ -705,15 +737,22 @@ def parse_value(c: Cursor, in_wrap: bool) -> Any:
         c.enter()
         c.p += 1
         lst = []
-        while not c.eof() and c.peek() != ']':
+        s, n = c.s, len(c.s)
+        if c.p < n and s[c.p] in _WS:
+            skip_ws(c, True)
+        while c.p < n and s[c.p] != ']':
             if len(lst) >= c.max_collection:
                 raise ValueError("Maximum collection size exceeded")
-            v = parse_value(c, in_wrap)
+            v = _parse_value(c, in_wrap)  # whitespace before it is already skipped
             if v is ABSENT:
                 raise c.err("empty array element")  # as Java: never invent a null
             lst.append(v)
-            if not c.eof() and c.peek() in (';', ','):
+            if c.p < n and s[c.p] in _WS:
+                skip_ws(c, True)
+            if c.p < n and s[c.p] in (';', ','):
                 c.p += 1
+                if c.p < n and s[c.p] in _WS:
+                    skip_ws(c, True)
                 if not c.eof() and c.peek() == ']':
                     raise c.err("empty array element")  # trailing comma, as Java rejects it
                 continue
@@ -725,21 +764,32 @@ def parse_value(c: Cursor, in_wrap: bool) -> Any:
         c.enter()
         c.p += 1
         obj = {}
-        while not c.eof() and c.peek() != '}':
-            if c.peek() == '"':
+        s, n = c.s, len(c.s)
+        if c.p < n and s[c.p] in _WS:
+            skip_ws(c, True)
+        while c.p < n and s[c.p] != '}':
+            if s[c.p] == '"':
                 key = parse_quoted(c)
+                if c.p < n and s[c.p] in _WS:
+                    skip_ws(c, True)
             else:
                 start = c.p  # as Java: an unquoted key runs to the ':'
                 while not c.eof() and c.peek() != ':':
                     c.p += 1
-                key = c.s[start:c.p]
+                key = c.s[start:c.p].rstrip(' \t\r\n')
             c.expect(':')
-            v = parse_value(c, in_wrap)
+            if c.p < n and s[c.p] in _WS:
+                skip_ws(c, True)
+            v = _parse_value(c, in_wrap)
             if v is ABSENT:
                 raise c.err("empty object value")  # as Java: never invent a null
             obj[key] = v
-            if not c.eof() and c.peek() == ',':
+            if c.p < n and s[c.p] in _WS:
+                skip_ws(c, True)
+            if c.p < n and s[c.p] == ',':
                 c.p += 1
+                if c.p < n and s[c.p] in _WS:
+                    skip_ws(c, True)
                 if not c.eof() and c.peek() == '}':
                     raise c.err("trailing comma in object")  # as Java
                 continue
@@ -783,14 +833,16 @@ def parse_specs(c: Cursor) -> List[Field]:
     return fields
 
 def parse_spec(c: Cursor) -> Field:
+    skip_ws(c)
     if not c.eof() and c.peek() == '"':
         name = parse_quoted(c)
+        skip_ws(c)
     else:
         start = c.p
         stop = set("{[?=@+^$,}\n\r")
         while not c.eof() and c.peek() not in stop:
             c.p += 1
-        name = c.s[start:c.p]
+        name = c.s[start:c.p].rstrip(' \t')
         if not name:
             raise c.err("expected a field name")  # as Java; an empty name must be written as ""
 
@@ -859,7 +911,7 @@ def parse_spec(c: Cursor) -> Field:
                 stop = set("+,}\n\r;" + ('$' if mod == '^' else '^'))
                 while not c.eof() and c.peek() not in stop:
                     c.p += 1
-                val = c.s[start:c.p]
+                val = c.s[start:c.p].rstrip(' \t')
             if mod == '^':
                 f.prefix = val
             else:
@@ -878,9 +930,19 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
             parse_fields(c, f.sub or [], sub, started, in_wrap)
             target[f.name] = sub
             continue
+        s, p = c.s, c.p
         if started[0]:
-            c.expect(',')  # as Java: every cell after the first needs its ',', so a cut-off row is an error
+            # As Java: every cell after the first needs its ',', so a cut-off row is an error.
+            # Usual case first: the ',' right here, no spaces.
+            if p < len(s) and s[p] == ',':
+                c.p = p = p + 1
+            else:
+                skip_ws(c)
+                c.expect(',')
+                p = c.p
         started[0] = True
+        if p < len(s) and (s[p] == ' ' or s[p] == '\t'):
+            skip_ws(c)
 
         if f.kind == OBJ:
             if c.eof() or c.peek() in (',', '\n', '\r'):
@@ -940,6 +1002,8 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
                 v = parse_leaf(c, f, in_wrap)
                 if v is not ABSENT:
                     target[f.name] = v
+    if c.p < len(c.s) and c.s[c.p] in _WS:
+        skip_ws(c)
 
 def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
     if f.kind == DICT:
@@ -968,13 +1032,18 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         return cur
     if not in_wrap and c.peek() == '^':
         p = c.p
-        next_char = c.s[p + 1] if p + 1 < len(c.s) else ''
-        if p + 1 >= len(c.s) or next_char in (',', ']', '}', ';', '\n', '\r') or (in_wrap and next_char == ')'):
+        q = p + 1
+        while q < len(c.s) and c.s[q] in ' \t':
+            q += 1
+        next_char = c.s[q] if q < len(c.s) else ''
+        if q >= len(c.s) or next_char in (',', ']', '}', ';', '\n', '\r') or (in_wrap and next_char == ')'):
             c.p += 1
             return f.prev_val
-    v = parse_value(c, in_wrap)
+    v = _parse_value(c, in_wrap)  # parse_fields has skipped the spaces before the cell
     if v is not ABSENT:
         f.prev_val = v
+        if c.p < len(c.s) and c.s[c.p] in ' \t':
+            skip_ws(c)
     return v
 
 DELTA_RE = re.compile(r'-?[0-9]+')
@@ -1086,8 +1155,8 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
         return None
 
     c = Cursor(s, max_depth, max_collection)
-    if s[0] != '@':
-        v = parse_value(c, False)
+    if not _starts_with_header(s):
+        v = parse_value(c, False, True)
         if v is ABSENT:
             raise c.err("empty value")
         if not c.eof():
@@ -1170,8 +1239,8 @@ def iter_decode(text: str, max_depth: int = 64) -> Any:
     if not s:
         return
     c = Cursor(s, max_depth, 100_000_000)
-    if s[0] != '@':
-        v = parse_value(c, False)
+    if not _starts_with_header(s):
+        v = parse_value(c, False, True)
         if v is ABSENT:
             raise c.err("empty value")
         if not c.eof():

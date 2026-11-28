@@ -124,10 +124,8 @@ def _jkey(v: Any) -> Any:
 
 def _java_double_str(d: float) -> str:
     """Double.toString: plain decimal for 1e-3 <= |d| < 1e7, else d.dddE<exp>."""
-    if math.isnan(d):
-        return "NaN"
-    if math.isinf(d):
-        return "Infinity" if d > 0 else "-Infinity"
+    if math.isnan(d) or math.isinf(d):
+        return "null"  # not a JSON number: null, as JSON.stringify and pandas write it
     if d == 0:
         return "-0.0" if math.copysign(1.0, d) < 0 else "0.0"
     sign = "-" if d < 0 else ""
@@ -215,15 +213,19 @@ def _looks_numeric(s: str) -> bool:
     return i == n
 
 
+def _edge_space(s: str) -> bool:
+    return s[0] in " \t" or s[-1] in " \t"
+
+
 def _needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
-    if not s:
+    if not s or _edge_space(s):
         return True
     unsafe = _UNSAFE_WRAP if in_wrap else _UNSAFE_PLAIN
     return any(ch in unsafe or (prefix and ch in "+$^") for ch in s)
 
 
 def _needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
-    if not s:
+    if not s or _edge_space(s):
         return True
     if top and s[0] == "@":
         return True
@@ -244,7 +246,7 @@ def _write_raw_string(s: str, in_wrap: bool) -> str:
 
 
 def _write_key(k: str) -> str:
-    if not k or any(ch in _UNSAFE_KEY for ch in k):
+    if not k or _edge_space(k) or any(ch in _UNSAFE_KEY for ch in k):
         return _quote(k)
     return k
 
@@ -254,7 +256,7 @@ def _num_token(n: Any) -> str:
     if isinstance(n, int):
         return str(n)
     if math.isnan(n) or math.isinf(n):
-        return _quote("null")
+        return "null"
     if n == math.floor(n) and abs(n) < 1e15:
         return str(int(n))
     s = _java_double_str(n)
