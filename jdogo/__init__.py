@@ -12,6 +12,8 @@ from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode, iter_decode
 from .streaming import JDogoStreamReader, JDogoStreamWriter
 from . import doc
+from . import context
+from . import providers
 from . import legible
 from .legible import encode_legible_keys, encode_legible_keys_dense, instruction_for, format_prompt, is_plain_table
 from .optimizer import estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call, JDOGO_LLM_INSTRUCTION
@@ -136,6 +138,8 @@ __all__ = [
     "doc_encode",
     "doc_decode",
     "doc",
+    "context",
+    "providers",
     "typed_encode",
     "typed_decode",
     "estimate_tokens",
