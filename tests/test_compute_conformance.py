@@ -25,7 +25,7 @@ class TestComputeConformance(unittest.TestCase):
                     expr = v["expression"]
                     data = v["data"]
                     exp = v["expected"]
-                    res = run_compute(expr, data)
+                    res = run_compute(expr, data, with_refs=bool(v.get("with_refs")))
                     self.assertEqual(res["ok"], exp["ok"], f"[{name}] ok mismatch on {expr}")
                     if exp["ok"]:
                         if exp["value"] is None:
@@ -44,6 +44,10 @@ class TestComputeConformance(unittest.TestCase):
                         self.assertIsNotNone(res["error"], f"[{name}] expected error on {expr}")
                         if exp.get("error_contains"):
                             self.assertIn(exp["error_contains"].lower(), res["error"].lower(), f"[{name}] error message mismatch")
+                elif v_type == "check":
+                    from jdogo.compute import verify_result
+                    status = verify_result(v["expression"], v["data"], v["value"])
+                    self.assertTrue(status.startswith(v["expected"]["check_status"]), f"[{name}] check gave {status!r}")
                 elif v_type == "schema_card":
                     data = v["data"]
                     exp_card = v["expected_card"]
