@@ -67,6 +67,9 @@ class Safety(unittest.TestCase):
         v2 = cx.apply(self.v1, d)
         with self.assertRaisesRegex(ValueError, "base version"):
             cx.apply(v2, d)
+        other = cx.create_snapshot("t1", "c2", {"balance": 100, "owner": "ana"}, timestamp=1)
+        with self.assertRaisesRegex(ValueError, "another context"):
+            cx.apply(other, d)
         with self.assertRaises(ValueError):
             cx.create_snapshot("t1 @version 9", "c1", {})
 
