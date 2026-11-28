@@ -310,92 +310,9 @@ class AskResult:
 
 
 def _verify_compute_result(expr: str, data: Any, comp_val: Any) -> str:
-    """
-    Independently verifies the compute result by recounting / re-evaluating
-    directly over data via plain iteration. Returns 'passed' or difference.
-    """
-    try:
-        if not isinstance(data, list):
-            data = [data] if isinstance(data, dict) else []
-        from .compute import parse_expression, _eval_cond, _collect_aggregate_values, GroupBy, Ratio
-        query = parse_expression(expr)
-        if isinstance(query.agg, Ratio):
-            r = query.agg
-            num_rows = [row for row in data if r.num.cond is None or _eval_cond(r.num.cond, row)]
-            num_val = len(num_rows)
-            den_val = len([row for row in data if r.den.cond is None or _eval_cond(r.den.cond, row)]) if r.den and r.den.cond else len(data)
-            if den_val == 0:
-                return "mismatch: denominator is 0"
-            calc = (num_val / den_val) * (100.0 if r.percent else 1.0)
-            if isinstance(comp_val, (int, float)) and abs(calc - comp_val) < 1e-4:
-                return "passed"
-            return f"mismatch: compute={comp_val}, recount={calc}"
-
-        matching = []
-        for r in data:
-            if query.cond is None or _eval_cond(query.cond, r):
-                matching.append(r)
-
-        agg_name = query.agg.name
-        if agg_name == "count":
-            recount = len(matching)
-            if isinstance(comp_val, (int, float)) and abs(recount - comp_val) < 1e-4:
-                return "passed"
-            return f"mismatch: compute={comp_val}, recount={recount}"
-
-        if agg_name == "count_distinct":
-            path = query.agg.path
-            unique = set()
-            for r in matching:
-                vals = _collect_aggregate_values(r, path, query.cond)
-                for v in vals:
-                    if v is not None:
-                        if isinstance(v, float) and v.is_integer():
-                            v = int(v)
-                        unique.add((type(v), v))
-            recount = len(unique)
-            if isinstance(comp_val, (int, float)) and abs(recount - comp_val) < 1e-4:
-                return "passed"
-            return f"mismatch: compute={comp_val}, recount={recount}"
-
-        if agg_name in ("sum", "avg", "min", "max", "median"):
-            path = query.agg.path
-            vals = []
-            for r in matching:
-                for v in _collect_aggregate_values(r, path, query.cond):
-                    if v is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
-                        vals.append(float(v))
-            if not vals:
-                recount = 0.0 if agg_name == "sum" else None
-            elif agg_name == "sum":
-                recount = sum(vals)
-            elif agg_name == "avg":
-                recount = sum(vals) / len(vals)
-            elif agg_name == "min":
-                recount = min(vals)
-            elif agg_name == "max":
-                recount = max(vals)
-            elif agg_name == "median":
-                s = sorted(vals)
-                m = len(s) // 2
-                recount = s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2.0
-
-            if comp_val is None and recount is None:
-                return "passed"
-            if isinstance(comp_val, (int, float)) and isinstance(recount, (int, float)):
-                if abs(comp_val - recount) < 1e-4:
-                    return "passed"
-                return f"mismatch: compute={comp_val}, recount={recount}"
-            if comp_val == recount:
-                return "passed"
-            return f"mismatch: compute={comp_val}, recount={recount}"
-
-        if isinstance(query.agg, GroupBy):
-            return "passed"
-
-        return "passed"
-    except Exception as e:
-        return f"check error: {e}"
+    """The independent check reported as ``AskResult.check``; see compute.verify_result."""
+    from .compute import verify_result
+    return verify_result(expr, data, comp_val)
 
 
 def _unpack_llm_response(resp: Any) -> Tuple[str, Optional[Dict[str, int]]]:
@@ -510,7 +427,7 @@ def ask(
         if not allow_group_by and is_group_by_query(expr):
             fallback_reason = "group_by_disabled"
         else:
-            comp_res = run_compute(expr, data)
+            comp_res = run_compute(expr, data, with_refs=True)
             if comp_res.get("ok"):
                 chk = _verify_compute_result(expr, data, comp_res.get("value"))
                 return AskResult(

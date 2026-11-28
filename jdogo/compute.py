@@ -870,10 +870,16 @@ def _fail_res(error: str) -> Dict[str, Any]:
     }
 
 
-def run_compute(expr: str, data: Any) -> Dict[str, Any]:
+ROW_REFS_CAP = 1000
+
+
+def run_compute(expr: str, data: Any, with_refs: bool = False) -> Dict[str, Any]:
     """
     Safely parses and evaluates a query expression over data.
     Returns: {"ok": bool, "value": number | None, "matched_rows": int, "row_refs": list, "row_refs_capped": bool, "error": str | None}
+
+    ``row_refs`` (the ID, or else the index, of up to 1,000 rows that passed the filter) is filled only when
+    ``with_refs`` is true: finding the ID column costs a pass over the data, so plain compute skips it.
     """
     if not isinstance(data, list):
         if isinstance(data, dict):
@@ -897,12 +903,12 @@ def run_compute(expr: str, data: Any) -> Dict[str, Any]:
     except Exception as e:
         return _fail_res(f"Parse error: {str(e)}")
 
-    return _evaluate(query, data)
+    return _evaluate(query, data, with_refs)
 
 
-def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
+def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[str, Any]:
     if isinstance(query.agg, Ratio):
-        return _evaluate_ratio(query.agg, data)
+        return _evaluate_ratio(query.agg, data, with_refs)
     try:
         agg_name = query.agg.name
 
@@ -932,20 +938,20 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
             _validate_path(p, data)
 
         # Filter matching rows and collect row identifiers
-        id_col = _find_id_column(data)
-        matching_rows = []
-        matching_refs = []
-        for idx, row in enumerate(data):
-            if query.cond is None or _eval_cond(query.cond, row):
-                matching_rows.append(row)
-                if id_col is not None and isinstance(row, dict) and id_col in row:
-                    matching_refs.append(row[id_col])
-                else:
-                    matching_refs.append(idx)
-
+        if query.cond is None:
+            matching_rows = data
+        else:
+            matching_rows = [row for row in data if _eval_cond(query.cond, row)]
         matched_rows = len(matching_rows)
-        row_refs = matching_refs[:1000]
-        row_refs_capped = matched_rows > 1000
+        row_refs: List[Any] = []
+        if with_refs:
+            id_col = _find_id_column(data)
+            for idx, row in enumerate(data):
+                if len(row_refs) >= ROW_REFS_CAP:
+                    break
+                if query.cond is None or _eval_cond(query.cond, row):
+                    row_refs.append(row[id_col] if id_col is not None and isinstance(row, dict) and id_col in row else idx)
+        row_refs_capped = with_refs and matched_rows > ROW_REFS_CAP
 
         if agg_name == "count":
             return _success_res(matched_rows, matched_rows, row_refs, row_refs_capped)
@@ -1081,8 +1087,11 @@ def _evaluate(query: Query, data: List[Any]) -> Dict[str, Any]:
         return _fail_res(f"Evaluation error: {str(e)}")
 
 
-def _evaluate_ratio(r: Ratio, data: List[Any]) -> Dict[str, Any]:
-    num = _evaluate(r.num, data)
+def _evaluate_ratio(r: Ratio, data: List[Any], with_refs: bool = False) -> Dict[str, Any]:
+    if r.den is None and getattr(r.num.agg, "name", None) != "count":
+        # percent(A) divides by the row count, which only makes sense when A counts rows
+        return _fail_res(f"{r.name} of {r.num.agg} needs a denominator, for example {r.name}({r.num}, {r.num.agg})")
+    num = _evaluate(r.num, data, with_refs)
     if not num.get("ok"):
         return num
     if r.den is not None:
@@ -1105,6 +1114,135 @@ def _evaluate_ratio(r: Ratio, data: List[Any]) -> Dict[str, Any]:
         num.get("row_refs", []),
         num.get("row_refs_capped", False)
     )
+
+
+# ---------------------------------------------------------------------------
+# Independent check
+#
+# A second, deliberately simple evaluator. It shares only the parser with run_compute: conditions and
+# aggregates are recomputed with plain loops over plain top-level fields. Anything it cannot recompute
+# exactly (nested paths, list fields, group-by, values of mixed types) is "not checked", never "passed".
+# ---------------------------------------------------------------------------
+
+_NUM = (int, float)
+
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, _NUM) and not isinstance(v, bool)
+
+
+class _NotCheckable(Exception):
+    pass
+
+
+def _flat(row: Any, path: List[str]) -> Any:
+    if len(path) != 1 or not isinstance(row, dict):
+        raise _NotCheckable("nested path")
+    v = row.get(path[0])
+    if isinstance(v, (list, dict)):
+        raise _NotCheckable("list or object field")
+    return v
+
+
+def _same_kind(a: Any, b: Any) -> bool:
+    return (_is_num(a) and _is_num(b)) or type(a) is type(b)
+
+
+def _holds(c: Cond, row: Any) -> bool:
+    if isinstance(c, And):
+        return _holds(c.left, row) and _holds(c.right, row)
+    if isinstance(c, Or):
+        return _holds(c.left, row) or _holds(c.right, row)
+    if isinstance(c, Not):
+        return not _holds(c.inner, row)
+    if isinstance(c, IsNull):
+        return _flat(row, c.path) is None
+    if isinstance(c, IsNotNull):
+        return _flat(row, c.path) is not None
+    if isinstance(c, In):
+        v = _flat(row, c.path)
+        if v is None:
+            return False
+        for t in c.values:
+            if t is not None and not _same_kind(v, t):
+                raise _NotCheckable("mixed types")
+            if v == t:
+                return True
+        return False
+    if isinstance(c, Compare):
+        v, t = _flat(row, c.path), c.value
+        if v is None or t is None:
+            if c.op == "=":
+                return v is None and t is None
+            if c.op == "!=":
+                return not (v is None and t is None)
+            return False
+        if not _same_kind(v, t) or (isinstance(v, bool) and c.op not in ("=", "!=")):
+            raise _NotCheckable("mixed types")
+        return {"=": v == t, "!=": v != t, "<": v < t, "<=": v <= t, ">": v > t, ">=": v >= t}[c.op]
+    raise _NotCheckable(type(c).__name__)
+
+
+def _recompute(q: Query, data: List[Any]) -> Any:
+    agg = q.agg
+    if isinstance(agg, Ratio):
+        num = _recompute(agg.num, data)
+        den = _recompute(agg.den, data) if agg.den is not None else len(data)
+        if not _is_num(num) or not _is_num(den) or den == 0:
+            raise _NotCheckable("ratio part is not a number")
+        return num / den * (100 if agg.percent else 1)
+    if isinstance(agg, GroupBy) or not isinstance(agg, Agg):
+        raise _NotCheckable("group-by")
+    rows = [r for r in data if q.cond is None or _holds(q.cond, r)]
+    if agg.name == "count":
+        return len(rows)
+    values = [_flat(r, agg.path) for r in rows]
+    values = [v for v in values if v is not None]
+    if agg.name == "count_distinct":
+        if any(isinstance(v, bool) for v in values) and any(_is_num(v) for v in values):
+            raise _NotCheckable("mixed types")
+        return len({(("n", float(v)) if _is_num(v) else (type(v).__name__, v)) for v in values})
+    if any(not _is_num(v) for v in values):
+        raise _NotCheckable("non-numeric values")
+    if agg.name == "sum":
+        return math.fsum(values)
+    if not values:
+        return None
+    if agg.name == "avg":
+        return math.fsum(values) / len(values)
+    if agg.name == "min":
+        return min(values)
+    if agg.name == "max":
+        return max(values)
+    if agg.name == "median":
+        s, m = sorted(values), len(values) // 2
+        return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2
+    raise _NotCheckable(agg.name)
+
+
+def _close(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+
+
+def verify_result(expr: str, data: Any, value: Any) -> str:
+    """Recomputes ``expr`` over ``data`` independently of run_compute.
+
+    Returns "passed", "mismatch: ..." or "not checked: <reason>" (for queries outside the simple
+    evaluator: nested paths, list fields, group-by, mixed types)."""
+    try:
+        rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else None
+        if rows is None:
+            return "not checked: data is not a list of records"
+        expected = _recompute(parse_expression(expr), rows)
+    except _NotCheckable as e:
+        return f"not checked: {e}"
+    except Exception as e:  # the check must never break ask()
+        return f"not checked: {type(e).__name__}"
+    if isinstance(value, bool) or (value is not None and not _is_num(value)):
+        return "not checked: non-numeric result"
+    return "passed" if _close(value, expected) else f"mismatch: compute={value!r}, recount={expected!r}"
 
 
 # ---------------------------------------------------------------------------
