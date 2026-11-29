@@ -1485,8 +1485,8 @@ def parse_compute_answer(text: Optional[str]) -> Optional[str]:
         line = line.strip()
         if not line:
             continue
-        # Strip leading label like "Expression:", "Query:", or "Answer:"
-        line = re.sub(r"(?i)^(?:expression|query|answer)\s*:\s*", "", line).strip()
+        # Strip leading label like "Expression:", "Query:", "Answer:", or "Compute:"
+        line = re.sub(r"(?i)^(?:expression|query|answer|compute)\s*:\s*", "", line).strip()
         # Strip surrounding backticks if present
         if line.startswith("`") and line.endswith("`") and len(line) >= 2:
             line = line[1:-1].strip()
