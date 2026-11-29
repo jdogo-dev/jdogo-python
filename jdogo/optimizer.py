@@ -5,6 +5,8 @@ Uses real tiktoken BPE token counting with compact production JSON baselines.
 
 from typing import Any, Union, Optional, Dict
 import json
+import re
+import time
 from .compact import encode as compact_encode
 from .typed import encode as typed_encode
 
@@ -23,26 +25,52 @@ JDOGO_LLM_INSTRUCTION = (
 
 _ENCODING_CACHE = {}
 
+def _encoding_name(model_name: str) -> str:
+    """o200k_base for GPT-4o and later models; cl100k_base for GPT-4 and GPT-3.5."""
+    m = model_name.lower()
+    if m.startswith("gpt-3.5") or m == "gpt-4" or m.startswith(("gpt-4-", "gpt-4-turbo")):
+        return "cl100k_base"
+    return "o200k_base"
+
+
 def get_bpe_encoding(model_name: str = "gpt-4o"):
     if not _TIKTOKEN_AVAILABLE:
         return None
-    model_lower = model_name.lower()
-    enc_name = "o200k_base" if any(k in model_lower for k in ("4o", "o1", "o3", "omni")) else "cl100k_base"
+    enc_name = _encoding_name(model_name)
     if enc_name not in _ENCODING_CACHE:
         try:
             _ENCODING_CACHE[enc_name] = tiktoken.get_encoding(enc_name)
         except Exception:
-            try:
-                _ENCODING_CACHE[enc_name] = tiktoken.encoding_for_model(model_name)
-            except Exception:
-                return None
+            return None
     return _ENCODING_CACHE.get(enc_name)
 
+
+_PIECES = re.compile(r" ?[A-Za-z]+|\d+|[^\sA-Za-z\d]+|\s+")
+
+
+def approx_tokens(text: str) -> int:
+    """Token estimate without a tokenizer, within about 15% of o200k on JSON and JDogo.
+
+    Words count one token per 6 letters (a leading space joins the word), digits one per 3,
+    punctuation runs one per 4 characters (so JSON's '":"' is one), whitespace runs one.
+    The same rule is TypeScript's estimateTokens."""
+    n = 0
+    for m in _PIECES.finditer(text):
+        piece = m.group()
+        c = piece[-1]
+        if c.isspace():
+            n += 1
+        elif c.isdigit():
+            n += -(-len(piece) // 3)
+        elif c.isalpha():
+            n += -(-len(piece.strip()) // 6)
+        else:
+            n += -(-len(piece) // 4)
+    return n
+
+
 def count_tokens(text: str, model_name: str = "gpt-4o") -> int:
-    """
-    Count tokens using genuine BPE tokenizer (tiktoken) if available,
-    falling back to calibrated character heuristic.
-    """
+    """Count tokens with tiktoken when it is installed, else estimate them (approx_tokens)."""
     if not text:
         return 0
     enc = get_bpe_encoding(model_name)
@@ -51,8 +79,7 @@ def count_tokens(text: str, model_name: str = "gpt-4o") -> int:
             return len(enc.encode(text))
         except Exception:
             pass
-    # Fallback heuristic: ~3.8 chars per token for structured text
-    return max(1, int(len(text) / 3.8))
+    return approx_tokens(text)
 
 def estimate_tokens(text: str) -> int:
     """Backward compatibility alias for count_tokens."""
@@ -127,63 +154,14 @@ def wrap_tool_call(tool_name: str, arguments: Any) -> str:
     return f"tool_call:{tool_name}\n{payload}"
 
 
-def _encode_toon(data: Any) -> str:
-    """Lightweight TOON encoder for token candidate comparison."""
-    if data is None:
-        return "null"
-    if isinstance(data, list):
-        if not data:
-            return "[0]{}:"
-        first = data[0]
-        if isinstance(first, dict):
-            keys = list(first.keys())
-            header = f"[{len(data)}]{{{','.join(str(k) for k in keys)}}}:"
-            lines = [header]
-            for item in data:
-                if item is None:
-                    lines.append("  null")
-                    continue
-                row_vals = []
-                for k in keys:
-                    v = item.get(k) if isinstance(item, dict) else None
-                    if v is None:
-                        row_vals.append("null")
-                    elif isinstance(v, bool):
-                        row_vals.append("true" if v else "false")
-                    elif isinstance(v, (int, float)):
-                        row_vals.append(str(v))
-                    else:
-                        s = str(v)
-                        if any(c in s for c in (",", ":", "\n", " ", "{", "[")):
-                            row_vals.append(f'"{s}"')
-                        else:
-                            row_vals.append(s)
-                lines.append("  " + ",".join(row_vals))
-            return "\n".join(lines)
-        else:
-            return f"[{len(data)}]: " + ", ".join("null" if x is None else str(x) for x in data)
-    if isinstance(data, dict):
-        if not data:
-            return "{}"
-        lines = []
-        for k, v in data.items():
-            if v is None:
-                lines.append(f"{k}: null")
-            elif isinstance(v, bool):
-                lines.append(f"{k}: {'true' if v else 'false'}")
-            elif isinstance(v, (int, float)):
-                lines.append(f"{k}: {v}")
-            else:
-                s = str(v)
-                if any(c in s for c in (",", ":", "\n", " ", "{", "[")):
-                    lines.append(f'{k}: "{s}"')
-                else:
-                    lines.append(f"{k}: {s}")
-        return "\n".join(lines)
-    return str(data)
+REASON_FEWEST = "fewest tokens"
+REASON_INSTRUCTION = "instruction costs more than it saves"
+REASON_JSON_SMALLER = "json has fewer tokens"
+REASON_NO_LOSSLESS = "no other format round-trips"
 
 
 class OptimizationResult:
+    """The text to send and the receipt that explains it. Unpacks as (text, receipt)."""
     __slots__ = ("text", "receipt")
 
     def __init__(self, text: str, receipt: Dict[str, Any]):
@@ -194,128 +172,77 @@ class OptimizationResult:
         return iter((self.text, self.receipt))
 
     def __getitem__(self, item):
-        if item == 0:
-            return self.text
-        if item == 1:
-            return self.receipt
-        raise IndexError("OptimizationResult index out of range")
+        return (self.text, self.receipt)[item]
 
     def __repr__(self) -> str:
-        return f"OptimizationResult(chosen={self.receipt.get('chosen')!r}, savedPercent={self.receipt.get('savedPercent')}%)"
+        return f"OptimizationResult(chosen={self.receipt['chosen']!r}, savedTokens={self.receipt['savedTokens']})"
 
 
-def optimize(
-    data: Any,
-    model_name: str = "gpt-4o",
-    mode: str = "compact",
-    instruction_tokens: int = 41
-) -> OptimizationResult:
+def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> OptimizationResult:
+    """Return the cheaper of JDogo and JSON for sending ``data`` to a model, with a receipt.
+
+    JDogo is charged its text plus the instruction a model needs to read it (``instruction_for``),
+    so it is chosen only when it costs fewer tokens overall; otherwise the result is compact JSON,
+    which every JDogo reader also accepts. JDogo is only offered if it decodes back to ``data``.
+    Tokens are counted with tiktoken when installed (the receipt says which encoding), else estimated.
+
+    ``mode`` is the JDogo form to try: "compact" (default), "readable" or "typed".
+    The receipt has the same fields and reasons as Java's OptimizedPayload.receipt() and
+    TypeScript's optimize().
     """
-    Evaluates candidate formats (jdogo, toon, json) against data, determines the most
-    token-efficient representation, and returns an OptimizationResult containing the
-    chosen text representation and an auditable optimization receipt.
-    """
-    import time
     from .doc import encode as doc_encode
+    from .legible import encode_legible_keys, instruction_for
+    from ._read import read
+
+    m = mode.lower()
+    if m not in ("compact", "readable", "typed"):
+        raise ValueError(f"unknown mode {mode!r}: use compact, readable or typed")
+    encoder = {"compact": doc_encode, "readable": encode_legible_keys, "typed": typed_encode}[m]
+    name = "jdogo-typed" if m == "typed" else "jdogo"
+    tokenizer = (_encoding_name(model_name) + " (measured)") if get_bpe_encoding(model_name) is not None \
+        else "estimated (within about 15%)"
 
     t0 = time.perf_counter()
-
-    # Determine tokenizer label
-    if _TIKTOKEN_AVAILABLE:
-        model_lower = model_name.lower()
-        enc_label = "o200k_base (measured)" if any(k in model_lower for k in ("4o", "o1", "o3", "omni")) else "cl100k_base (measured)"
-    else:
-        enc_label = "estimated"
-
-    # Encode JSON baseline
-    try:
-        json_text = json.dumps(data, separators=(',', ':'), ensure_ascii=False)
-    except Exception:
-        json_text = str(data)
-
+    json_text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    json_ms = (time.perf_counter() - t0) * 1000.0
     json_tokens = count_tokens(json_text, model_name)
 
-    # Encode JDogo
+    jdogo_text, jdogo_ms = None, 0.0
     try:
-        if mode == "typed":
-            jdogo_text = typed_encode(data)
-        elif mode == "v1":
-            jdogo_text = compact_encode(data)
-        else:
-            jdogo_text = doc_encode(data)
-    except Exception:
-        jdogo_text = json_text
+        t0 = time.perf_counter()
+        text = encoder(data)
+        jdogo_ms = (time.perf_counter() - t0) * 1000.0
+        if read(text) == json.loads(json_text):
+            jdogo_text = text
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        pass
 
-    jdogo_tokens = count_tokens(jdogo_text, model_name)
+    candidates = []
+    instruction_tokens = 0
+    if jdogo_text is not None:
+        jdogo_tokens = count_tokens(jdogo_text, model_name)
+        instruction_tokens = count_tokens(instruction_for(jdogo_text), model_name)
+        candidates.append({"format": name, "tokens": jdogo_tokens})
+    candidates.append({"format": "json", "tokens": json_tokens})
 
-    # Encode TOON
-    try:
-        toon_text = _encode_toon(data)
-    except Exception:
-        toon_text = json_text
-
-    toon_tokens = count_tokens(toon_text, model_name)
-
-    candidates = [
-        {"format": "jdogo", "tokens": jdogo_tokens},
-        {"format": "toon", "tokens": toon_tokens},
-        {"format": "json", "tokens": json_tokens}
-    ]
-
-    # Evaluate winner and reason
-    # Tiny payload check: if data has 0-1 rows or is empty dict/list/scalar, JSON overhead is lower
-    is_tiny = False
-    if data is None or data == [] or data == {}:
-        is_tiny = True
-    elif isinstance(data, (int, float, str, bool)):
-        is_tiny = True
-    elif isinstance(data, list) and len(data) <= 1:
-        is_tiny = True
-    elif isinstance(data, dict) and len(data) <= 2 and not any(isinstance(v, (list, dict)) for v in data.values()):
-        is_tiny = True
-
-    if is_tiny:
-        chosen = "json"
-        reason = "tiny payload (overhead exceeds data savings)"
-        chosen_text = json_text
-        saved_tokens = 0
-        saved_percent = 0.0
-        inst_tok = 0
-    elif jdogo_tokens < json_tokens and jdogo_tokens <= toon_tokens:
-        chosen = "jdogo"
-        reason = "fewest tokens"
-        chosen_text = jdogo_text
-        saved_tokens = max(0, json_tokens - jdogo_tokens)
-        saved_percent = round((saved_tokens / max(1, json_tokens)) * 100.0, 1)
-        inst_tok = instruction_tokens
-    elif toon_tokens < jdogo_tokens and toon_tokens < json_tokens:
-        chosen = "toon"
-        reason = "fewest tokens"
-        chosen_text = toon_text
-        saved_tokens = max(0, json_tokens - toon_tokens)
-        saved_percent = round((saved_tokens / max(1, json_tokens)) * 100.0, 1)
-        inst_tok = 0
+    if jdogo_text is None:
+        chosen, reason, fallback = "json", REASON_NO_LOSSLESS, "json"
+    elif jdogo_tokens + instruction_tokens < json_tokens:
+        chosen, reason, fallback = name, REASON_FEWEST, None
     else:
-        chosen = "json"
-        reason = "json has fewer tokens"
-        chosen_text = json_text
-        saved_tokens = 0
-        saved_percent = 0.0
-        inst_tok = 0
+        chosen, fallback = "json", None
+        reason = REASON_INSTRUCTION if jdogo_tokens < json_tokens else REASON_JSON_SMALLER
 
-    encode_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
+    saved = json_tokens - jdogo_tokens - instruction_tokens if chosen != "json" else 0
     receipt = {
         "chosen": chosen,
         "reason": reason,
-        "tokenizer": enc_label,
+        "tokenizer": tokenizer,
         "candidates": candidates,
-        "instructionTokens": inst_tok,
-        "savedTokens": saved_tokens,
-        "savedPercent": saved_percent,
-        "fallback": None,
-        "encodeMs": encode_ms
+        "instructionTokens": instruction_tokens,
+        "savedTokens": saved,
+        "savedPercent": round(saved * 100.0 / json_tokens, 1) if json_tokens else 0.0,
+        "fallback": fallback,
+        "encodeMs": round(jdogo_ms if chosen != "json" else json_ms, 2),
     }
-
-    return OptimizationResult(text=chosen_text, receipt=receipt)
-
+    return OptimizationResult(jdogo_text if chosen != "json" else json_text, receipt)

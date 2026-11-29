@@ -152,6 +152,8 @@ __all__ = [
     "calculate_savings",
     "optimize_prompt",
     "wrap_tool_call",
+    "optimize",
+    "OptimizationResult",
     "JDOGO_LLM_INSTRUCTION",
     "JDogoDocumentCompressor",
     "JDogoOutputParser",
