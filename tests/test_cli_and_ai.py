@@ -132,9 +132,7 @@ class TestCliAndAi(unittest.TestCase):
         self.assertEqual(format_query_prompt(q_quoted, people, grounded=False), format_prompt(people, q_quoted))
 
     def test_grounding_conformance_vectors(self):
-        vectors_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "grounding_vectors.json")
-        if not os.path.exists(vectors_path):
-            vectors_path = "grounding_vectors.json"
+        vectors_path = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "grounding_vectors.json")
         self.assertTrue(os.path.exists(vectors_path), f"grounding_vectors.json not found at {vectors_path}")
         with open(vectors_path, "r", encoding="utf-8") as f:
             vectors = json.load(f)

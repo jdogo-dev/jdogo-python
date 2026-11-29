@@ -5,8 +5,8 @@ import unittest
 
 from jdogo.doc import decode, write_inline
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-V = json.load(open(os.path.join(ROOT, "value_vectors.json"), encoding="utf-8"))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))  # repository root
+V = json.load(open(os.path.join(ROOT, "spec", "fixtures", "value_vectors.json"), encoding="utf-8"))
 
 
 class ValueVectors(unittest.TestCase):

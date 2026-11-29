@@ -1,0 +1,8 @@
+title = "jdogo-python secret scanning policy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Build output, caches and the spec fixtures (test data, no credentials)"
+paths = ['''(^|/)(dist|build|\.venv|__pycache__)/''', '''^spec/''']

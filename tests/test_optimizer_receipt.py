@@ -5,7 +5,7 @@ import unittest
 import jdogo
 from jdogo.optimizer import optimize, OptimizationResult, approx_tokens, count_tokens, get_bpe_encoding
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repository root
 MEASURED = get_bpe_encoding("gpt-4o") is not None
 
 
@@ -74,7 +74,7 @@ class TestOptimizerReceipt(unittest.TestCase):
             self.assertLess(abs(approx_tokens(text) - real), 0.2 * real, text[:40])
 
     def test_shared_vectors(self):
-        with open(os.path.join(ROOT, "optimizer_receipt_vectors.json"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "spec", "fixtures", "optimizer_receipt_vectors.json"), encoding="utf-8") as f:
             cases = json.load(f)["cases"]
         for case in cases:
             with self.subTest(case["name"]):

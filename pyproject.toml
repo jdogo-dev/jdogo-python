@@ -5,14 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jdogo"
 version = "2.1.0"
-authors = [
-  { name = "JDogo Project", email = "info@jdogo.com" },
-]
-description = "Ultra-compact, LLM-optimized serialization format and context management SDK for Python"
+authors = [{ name = "JDogo Project" }]
+description = "Compact, lossless text format for structured data: about half the tokens of JSON for language models, every value back exactly"
+license = { text = "Apache-2.0" }
+keywords = ["jdogo", "serialization", "llm", "tokens", "json", "agents", "mcp"]
 readme = "README.md"
 requires-python = ">=3.9"
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Libraries :: Python Modules",
@@ -27,5 +34,12 @@ sbom = ["cyclonedx-bom>=5.0.0"]
 test = ["pytest>=7.0.0"]
 
 [project.urls]
-"Homepage" = "https://github.com/khaledmos3ad/jdogo"
-"Bug Tracker" = "https://github.com/khaledmos3ad/jdogo/issues"
+Homepage = "https://jdogo.dev"
+Documentation = "https://jdogo.dev/docs/"
+Source = "https://github.com/khaledmos3ad/jdogo-python"
+Issues = "https://github.com/khaledmos3ad/jdogo-python/issues"
+Changelog = "https://github.com/khaledmos3ad/jdogo-python/blob/main/CHANGELOG.md"
+Specification = "https://github.com/khaledmos3ad/jdogo-spec"
+
+[tool.setuptools]
+packages = ["jdogo"]

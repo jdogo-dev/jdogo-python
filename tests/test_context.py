@@ -7,8 +7,8 @@ import unittest
 from jdogo import context as cx
 from jdogo.doc import decode
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-VECTORS = json.load(open(os.path.join(ROOT, "context_vectors.json"), encoding="utf-8"))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))  # repository root
+VECTORS = json.load(open(os.path.join(ROOT, "spec", "fixtures", "context_vectors.json"), encoding="utf-8"))
 KEY = VECTORS["hmacKeyUtf8"].encode("utf-8")
 
 
