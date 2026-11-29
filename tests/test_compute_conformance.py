@@ -8,8 +8,8 @@ class TestComputeConformance(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-        cls.vectors_path = os.path.join(repo_root, "compute_vectors.json")
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cls.vectors_path = os.path.join(repo_root, "spec", "fixtures", "compute_vectors.json")
         with open(cls.vectors_path, "r", encoding="utf-8") as f:
             cls.vectors = json.load(f)
 
@@ -59,32 +59,13 @@ class TestComputeConformance(unittest.TestCase):
                     actual_expr = parse_compute_answer(text)
                     self.assertEqual(actual_expr, exp_expr, f"[{name}] Answer parsing mismatch on '{text}'")
 
-    def test_instruction_cross_language_byte_identity(self):
-        import subprocess
-        import re
-        from jdogo.compute import COMPUTE_ROUTING_INSTRUCTION as py_inst, is_need_rows
-        
-        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-        # TypeScript check
-        ts_inst = subprocess.check_output(
-            ["node", "-e", "const { COMPUTE_ROUTING_INSTRUCTION } = require('./sdk/typescript/dist'); process.stdout.write(COMPUTE_ROUTING_INSTRUCTION);"],
-            cwd=repo_root,
-            text=True
-        )
-        self.assertEqual(py_inst, ts_inst, "Python and TypeScript COMPUTE_ROUTING_INSTRUCTION must be byte-identical")
-
-        # Java check
-        java_path = os.path.join(
-            repo_root,
-            "jdogo-ai", "jdogo-optimizer", "src", "main", "java", "com", "jdogo", "ai", "compute", "JDogoCompute.java"
-        )
-        with open(java_path, "r", encoding="utf-8") as f:
-            java_src = f.read()
-        m = re.search(r'public static final String COMPUTE_ROUTING_INSTRUCTION =\s*(.*?);', java_src, re.DOTALL)
-        self.assertIsNotNone(m, "Java COMPUTE_ROUTING_INSTRUCTION not found")
-        java_literals = m.group(1).split('+')
-        java_inst = ''.join(json.loads(lit.strip()) for lit in java_literals)
-        self.assertEqual(py_inst, java_inst, "Python and Java COMPUTE_ROUTING_INSTRUCTION must be byte-identical")
+    def test_instruction_matches_spec_fixture(self):
+        """The routing instruction is byte-identical in every SDK: each checks its own constant against the spec."""
+        from jdogo.compute import COMPUTE_ROUTING_INSTRUCTION
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spec", "fixtures", "instruction_vectors.json")
+        with open(path, encoding="utf-8") as f:
+            cases = {c["constant"]: c["text"] for c in json.load(f)["cases"]}
+        self.assertEqual(COMPUTE_ROUTING_INSTRUCTION, cases["COMPUTE_ROUTING_INSTRUCTION"])
 
     def test_is_need_rows(self):
         from jdogo.compute import is_need_rows

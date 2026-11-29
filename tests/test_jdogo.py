@@ -146,7 +146,7 @@ class TestJDogoPython(unittest.TestCase):
 
     def test_dumps_loads_round_trip_all_conformance_vectors(self):
         import json, os
-        path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "conformance_encode_vectors.json")
+        path = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "conformance_encode_vectors.json")
         with open(path) as f:
             vectors = json.load(f)
         for v in vectors:

@@ -5,8 +5,8 @@ import unittest
 
 from jdogo import doc
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-V = json.load(open(os.path.join(ROOT, "number_vectors.json"), encoding="utf-8"))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))  # repository root
+V = json.load(open(os.path.join(ROOT, "spec", "fixtures", "number_vectors.json"), encoding="utf-8"))
 
 
 def special(v):

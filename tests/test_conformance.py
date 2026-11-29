@@ -5,7 +5,7 @@ from jdogo.doc import encode, decode
 
 class TestCrossLanguageConformance(unittest.TestCase):
     def test_conformance_vectors(self):
-        spec_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "conformance_tests.json")
+        spec_path = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "conformance_tests.json")
         with open(spec_path, "r", encoding="utf-8") as f:
             vectors = json.load(f)
 
@@ -21,7 +21,7 @@ class TestCrossLanguageConformance(unittest.TestCase):
 
     def test_java_wire_vectors_decode(self):
         """Payloads written by the Java encoder (hybrid rows, affixes, constants, nested headers) decode to the same data."""
-        spec_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "conformance_wire_vectors.json")
+        spec_path = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "conformance_wire_vectors.json")
         with open(spec_path, "r", encoding="utf-8") as f:
             vectors = json.load(f)
         self.assertGreaterEqual(len(vectors), 5)

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from jdogo import doc_decode, doc_encode  # noqa: E402
 
-VECTORS = os.path.join(os.path.dirname(__file__), "..", "..", "..", "conformance_encode_vectors.json")
+VECTORS = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "conformance_encode_vectors.json")
 
 
 def same(a, b):
