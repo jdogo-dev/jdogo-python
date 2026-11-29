@@ -17,6 +17,8 @@ except ImportError:
     tiktoken = None
     _TIKTOKEN_AVAILABLE = False
 
+# Describes the old 1.x pipe format. 2.x text is described by legible.instruction_for(text),
+# which names only the features the text uses; the helpers below use it unless mode="v1".
 JDOGO_LLM_INSTRUCTION = (
     "You are processing data formatted using JDogo (an ultra-compact tabular data format). "
     "Lines starting with '@' denote field column headers separated by commas. "
@@ -105,8 +107,8 @@ def calculate_savings(
         obj = json_data
         json_str = json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
 
-    jdogo_str = compact_encode(obj) if mode == "compact" else typed_encode(obj)
-    
+    jdogo_str = _encode(obj, mode)
+
     json_bytes = len(json_str.encode("utf-8"))
     jdogo_bytes = len(jdogo_str.encode("utf-8"))
     
@@ -138,20 +140,38 @@ def optimize_prompt(
     mode: str = "compact"
 ) -> str:
     """
-    Inject compact JDogo data into a prompt template, optionally appending format instructions.
+    Put JDogo data into a prompt template, with the instruction a model needs to read it in front.
+
+    mode: "compact" (default, the 2.x document), "typed", or "v1" (the old pipe format and its instruction).
     """
-    jdogo_str = compact_encode(data) if mode == "compact" else typed_encode(data)
+    jdogo_str = _encode(data, mode)
     formatted = prompt.replace(placeholder, jdogo_str)
-    if include_instruction and JDOGO_LLM_INSTRUCTION not in formatted:
-        return f"{JDOGO_LLM_INSTRUCTION}\n\n{formatted}"
+    if include_instruction:
+        from .legible import instruction_for
+        instr = JDOGO_LLM_INSTRUCTION if mode == "v1" else instruction_for(jdogo_str)
+        if instr and instr not in formatted:
+            return f"{instr}\n\n{formatted}"
     return formatted
 
 def wrap_tool_call(tool_name: str, arguments: Any) -> str:
     """
     Encode tool call arguments in compact JDogo for agent frameworks (LangChain, LlamaIndex, DSPy).
     """
-    payload = compact_encode(arguments)
+    payload = _encode(arguments, "compact")
     return f"tool_call:{tool_name}\n{payload}"
+
+
+def _encode(data: Any, mode: str) -> str:
+    """The 2.x document for "compact", typed text for "typed", the old pipe format only for "v1"."""
+    m = mode.lower()
+    if m == "typed":
+        return typed_encode(data)
+    if m in ("v1", "legacy"):
+        return compact_encode(data)
+    if m != "compact":
+        raise ValueError(f"unknown mode {mode!r}: use compact, typed or v1")
+    from .doc import encode as doc_encode
+    return doc_encode(data)
 
 
 REASON_FEWEST = "fewest tokens"

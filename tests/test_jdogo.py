@@ -79,15 +79,40 @@ class TestJDogoPython(unittest.TestCase):
         savings = jdogo.calculate_savings(data)
         self.assertGreater(savings["token_reduction_pct"], 10.0)
         self.assertGreater(savings["byte_reduction_pct"], 10.0)
-        self.assertIn("@user_id,username,email,role", savings["jdogo_payload"])
+        self.assertEqual(jdogo.loads(savings["jdogo_payload"]), data)   # the 2.x document, lossless
+        self.assertNotIn("|", savings["jdogo_payload"])
 
     def test_optimize_prompt(self):
         data = [{"id": 1, "task": "analyze metrics"}]
         template = "Please execute the following tasks: {{data}}"
         result = jdogo.optimize_prompt(template, data)
-        self.assertIn(jdogo.JDOGO_LLM_INSTRUCTION, result)
-        self.assertIn("@id,task", result)
-        self.assertIn("1|analyze metrics", result)
+        payload = jdogo.dumps(data)
+        # The 2.x document, with the instruction that describes it (not the 1.x pipe-format one)
+        self.assertTrue(result.startswith(jdogo.instruction_for(payload)))
+        self.assertIn(payload, result)
+        self.assertNotIn(jdogo.JDOGO_LLM_INSTRUCTION, result)
+        # mode="v1" still gives the old format with its own instruction
+        old = jdogo.optimize_prompt(template, data, mode="v1")
+        self.assertIn(jdogo.JDOGO_LLM_INSTRUCTION, old)
+        self.assertIn("1|analyze metrics", old)
+
+    def test_tool_helpers_write_2x(self):
+        rows = [{"id": i, "task": "analyze"} for i in range(3)]
+        call = jdogo.wrap_tool_call("search", rows)
+        self.assertEqual(jdogo.loads(call.split("\n", 1)[1]), rows)
+
+        @jdogo.jdogo_tool
+        def tool():
+            return rows
+        body = jdogo.dumps(rows)
+        self.assertEqual(tool(), body)
+
+        @jdogo.jdogo_tool(include_instruction=True)
+        def tool_with_instruction():
+            return rows
+        self.assertEqual(tool_with_instruction(), jdogo.instruction_for(body) + "\n" + body)
+        prompt = jdogo.format_query_prompt("How many?", rows, mode="compact")
+        self.assertIn(body, prompt)
 
     def test_file_dump_load(self):
         import io
