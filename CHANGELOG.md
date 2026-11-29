@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/khaledmos3ad/jdogo-spec).
+All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec).
 
 ## [Unreleased]
 

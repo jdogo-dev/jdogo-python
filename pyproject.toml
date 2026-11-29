@@ -36,10 +36,10 @@ test = ["pytest>=7.0.0"]
 [project.urls]
 Homepage = "https://jdogo.dev"
 Documentation = "https://jdogo.dev/docs/"
-Source = "https://github.com/khaledmos3ad/jdogo-python"
-Issues = "https://github.com/khaledmos3ad/jdogo-python/issues"
-Changelog = "https://github.com/khaledmos3ad/jdogo-python/blob/main/CHANGELOG.md"
-Specification = "https://github.com/khaledmos3ad/jdogo-spec"
+Source = "https://github.com/jdogo-dev/jdogo-python"
+Issues = "https://github.com/jdogo-dev/jdogo-python/issues"
+Changelog = "https://github.com/jdogo-dev/jdogo-python/blob/main/CHANGELOG.md"
+Specification = "https://github.com/jdogo-dev/jdogo-spec"
 
 [tool.setuptools]
 packages = ["jdogo"]
