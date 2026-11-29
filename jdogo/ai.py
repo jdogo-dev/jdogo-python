@@ -219,10 +219,10 @@ def format_query_prompt(
         body = encode_legible_keys(data, question) if isinstance(data, (list, dict)) else str(data)
     elif mode == "typed":
         body = typed_encode(data) if isinstance(data, (list, dict)) else str(data)
-    elif mode == "doc":
-        body = doc_encode(data) if isinstance(data, (list, dict)) else str(data)
-    else:
+    elif mode == "v1":
         body = compact_encode(data) if isinstance(data, (list, dict)) else str(data)
+    else:  # "doc" and "compact": the lossless 2.x document
+        body = doc_encode(data) if isinstance(data, (list, dict)) else str(data)
 
     rows = table_rows(body)
 

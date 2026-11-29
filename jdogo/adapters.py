@@ -135,7 +135,7 @@ def jdogo_tool(fn: Optional[Callable[..., Any]] = None, *, include_instruction: 
             if isinstance(res, (list, dict)):
                 encoded = doc_encode(res)
                 if include_instruction:
-                    return f"{JDOGO_LLM_INSTRUCTION}\n{encoded}"
+                    return f"{instruction_for(encoded)}\n{encoded}"
                 return encoded
             return str(res)
         wrapper.__name__ = func.__name__
@@ -218,7 +218,8 @@ class JDogoAccessor:
         self._obj = pandas_obj
 
     def encode(self, mode: str = "doc") -> str:
-        if mode == "compact":
+        """"doc" and "compact": the 2.x document (as jdogo.dumps); "typed"; "v1": the old pipe format."""
+        if mode == "v1":
             records = self._obj.to_dict(orient="records")
             return compact_encode(records)
         elif mode == "typed":
