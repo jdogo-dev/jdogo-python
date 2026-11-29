@@ -109,6 +109,9 @@ def load(fp: IO[str]) -> Any:
     """Deserialize fp to a Python object."""
     return loads(fp.read())
 
+encode = dumps
+decode = loads
+
 def to_columnar_dict(text: str) -> dict:
     """Parses JDogo text directly into a columnar dictionary {col_name: [values]}."""
     rows = loads(text)
@@ -129,6 +132,8 @@ def to_pandas(text: str):
 __all__ = [
     "dumps",
     "loads",
+    "encode",
+    "decode",
     "dump",
     "load",
     "to_columnar_dict",

@@ -363,14 +363,15 @@ class ContextEnvelope:
 
 
 def encode_envelope(item: Union[ContextSnapshot, ContextDelta], issuer_id: str,
-                    key: Optional[bytes] = None) -> str:
+                    key: Optional[Union[bytes, str]] = None) -> str:
     """Wraps a snapshot or delta with its SHA-256 digest and, given a key, an HMAC-SHA256 signature."""
     payload = item.to_wire()
     version = item.version if isinstance(item, ContextSnapshot) else item.target_version
     out = [f"!JDOGO/2 @mode ENVELOPE @context {item.context_id} @tenant {item.tenant_id} @version {version}",
            "@digest SHA-256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()]
     if key is not None:
-        sig = base64.b64encode(hmac.new(key, payload.encode("utf-8"), hashlib.sha256).digest()).decode("ascii")
+        key_bytes = key.encode("utf-8") if isinstance(key, str) else key
+        sig = base64.b64encode(hmac.new(key_bytes, payload.encode("utf-8"), hashlib.sha256).digest()).decode("ascii")
         out.append(f"@signature HMAC-SHA256:{issuer_id}:{sig}")
     out += ["---", payload]
     return "\n".join(out)
@@ -423,11 +424,12 @@ def verify_digest(env: ContextEnvelope) -> bool:
     return hmac.compare_digest(h(env.payload.encode("utf-8")).hexdigest(), env.payload_digest.lower())
 
 
-def verify_signature(env: ContextEnvelope, key: bytes) -> bool:
+def verify_signature(env: ContextEnvelope, key: Union[bytes, str]) -> bool:
     """True only for a valid HMAC-SHA256 signature under ``key`` whose header matches its payload.
     An unsigned envelope returns False: a receiver with a key never accepts a stripped signature."""
     if key is None:
         raise ValueError("key required; for integrity only, call verify_digest")
+    key_bytes = key.encode("utf-8") if isinstance(key, str) else key
     if not verify_digest(env) or not env.signature or (env.signature_algorithm or "").upper() != "HMAC-SHA256":
         return False
     first = env.payload.split("\n", 1)[0]
@@ -440,7 +442,7 @@ def verify_signature(env: ContextEnvelope, key: bytes) -> bool:
         actual = base64.b64decode(env.signature, validate=True)
     except ValueError:
         return False
-    return hmac.compare_digest(hmac.new(key, env.payload.encode("utf-8"), hashlib.sha256).digest(), actual)
+    return hmac.compare_digest(hmac.new(key_bytes, env.payload.encode("utf-8"), hashlib.sha256).digest(), actual)
 
 
 def sse_event(item: Union[ContextSnapshot, ContextDelta]) -> str:

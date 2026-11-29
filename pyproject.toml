@@ -22,6 +22,10 @@ classifiers = [
 [project.scripts]
 jdogo = "jdogo.cli:main"
 
+[project.optional-dependencies]
+sbom = ["cyclonedx-bom>=5.0.0"]
+test = ["pytest>=7.0.0"]
+
 [project.urls]
 "Homepage" = "https://github.com/khaledmos3ad/jdogo"
 "Bug Tracker" = "https://github.com/khaledmos3ad/jdogo/issues"
