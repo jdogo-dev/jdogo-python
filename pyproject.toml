@@ -7,7 +7,8 @@ name = "jdogo"
 version = "2.1.0"
 authors = [{ name = "JDogo Project" }]
 description = "Compact, lossless text format for structured data: about half the tokens of JSON for language models, every value back exactly"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 keywords = ["jdogo", "serialization", "llm", "tokens", "json", "agents", "mcp"]
 readme = "README.md"
 requires-python = ">=3.9"
@@ -20,7 +21,6 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
