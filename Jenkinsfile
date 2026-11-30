@@ -43,7 +43,14 @@ pipeline {
 
     stage('Fetch Spec Fixtures') {
       steps {
-        sh 'git submodule sync --recursive && git submodule update --init --recursive'
+        // The jdogo-dev repositories are private. git gets the token from a one-off credential helper,
+        // so it is never part of a URL, the git config or the build log.
+        withCredentials([usernamePassword(credentialsId: 'github-jdogo-dev', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+          sh '''
+            git submodule sync --recursive
+            git -c credential.helper= -c 'credential.helper=!f() { echo "username=$GH_USER"; echo "password=$GH_TOKEN"; }; f' submodule update --init --recursive
+          '''
+        }
       }
     }
 
