@@ -1,6 +1,6 @@
-# JDogo for Python
+<p align="center"><a href="https://jdogo.dev"><img src="https://jdogo.dev/assets/readme/hero.svg" alt="The same five records cost 121 tokens as JSON, 83 as TOON and 67 as JDogo" width="100%"></a></p>
 
-**Half the tokens. Every value back.**
+# JDogo for Python
 
 [![PyPI](https://img.shields.io/pypi/v/jdogo.svg)](https://pypi.org/project/jdogo/)
 [![Python](https://img.shields.io/pypi/pyversions/jdogo.svg)](https://pypi.org/project/jdogo/)
@@ -22,12 +22,26 @@ No runtime dependencies. Python 3.9 and newer. **[Try it on your own data in the
 
 | | Measured |
 |---|---|
-| **Fewer tokens** | −53% prompt tokens against JSON, −30% against TOON, on 60 production payloads (o200k tokenizer) |
-| **Lossless** | 200 of 200 round trips exact, including the torture cases (TOON: 192, Avro: 161) |
+| **Fewer tokens** | −54% prompt tokens against JSON, −31% against TOON 4.4, on 60 production payloads (o200k) |
+| **Lossless** | 200 of 200 round trips exact, including 50-digit decimals and 200-bit integers |
+| **Same accuracy, lower cost** | Six models answered 74 questions as well from JDogo as from JSON (313 vs 309 of 444), with 42% fewer prompt tokens |
 | **Exact answers** | 150 of 150 counting questions right with `ask()`, against 74 when the model reads the rows itself |
 | **Safe to adopt** | Any JSON is valid JDogo, so readers accept both and you can switch one service at a time |
 
-How each number was measured: [jdogo.dev/benchmarks](https://jdogo.dev/benchmarks).
+<img src="https://jdogo.dev/assets/readme/tokens.svg" alt="Prompt tokens for 60 production payloads: JDogo 111,674, TOON 161,677, JSON 240,541" width="100%">
+
+<img src="https://jdogo.dev/assets/readme/answers.svg" alt="Counting questions answered right of 150: JDogo ask() 150, model reading JDogo 74, model reading TOON 72" width="100%">
+
+| | JSON | TOON 4.4 | **JDogo** |
+|---|:---:|:---:|:---:|
+| Tokens, 60 production payloads (o200k) | 240,541 | 161,677 | **111,674** |
+| Exact round trips, 200 cases | 200 | 192 | **200** |
+| Keys written once per table | | ✓ | ✓ |
+| Compresses step, prefix, constant and repeated-value columns | | | ✓ |
+| Sends JSON when that is cheaper (`optimize()`) | | | ✓ |
+| Computes answers locally and checks them (`ask()`) | | | ✓ |
+
+Every case, model call and measurement: [jdogo.dev/benchmarks](https://jdogo.dev/benchmarks).
 
 ## Install
 
