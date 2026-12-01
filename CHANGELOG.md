@@ -4,6 +4,13 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-01
+
+- **The CLI stops quietly when its output pipe closes.** `jdogo compact big.json | head` printed a `BrokenPipeError` traceback and exited with 1; it now exits with 0.
+- **One version number.** The version lives only in `jdogo/__init__.py`; `pyproject.toml` and `jdogo --version` read it from there.
+- **A new README**, which is also the PyPI page: why JDogo with the measured results, a quick start, the full API at a glance, and links to the docs on jdogo.dev. It listed a `cost` command that does not exist; the commands are `compact`, `decode`, `schemacard`, `eval`, `stats`, `diff` and `gbnf`.
+- **Releases publish from GitHub Actions** through PyPI Trusted Publishing, with no stored token; re-running a release skips files already on PyPI.
+
 ## [2.1.0] - 2026-12-01
 Implements spec 2.1.
 - `optimize()`: sends JDogo or JSON, whichever costs fewer tokens once the model's instruction is counted, never a lossy format; returns a receipt with the measurements.

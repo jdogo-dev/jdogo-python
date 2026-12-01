@@ -14,7 +14,7 @@ from .typed import encode as typed_encode, decode as typed_decode
 from .doc import encode as doc_encode, decode as doc_decode
 from .optimizer import estimate_tokens, calculate_savings
 
-CLI_VERSION = "2.1.0"
+from . import __version__ as CLI_VERSION  # one version, in jdogo/__init__.py
 
 def loads(s: str) -> Any:
     # Same reader as jdogo.loads: typed, 2.x documents, then the 1.x format as a fallback.
@@ -297,7 +297,15 @@ def main():
         sys.exit(0)
     args = parser.parse_args()
     if hasattr(args, "func"):
-        res = args.func(args)
+        try:
+            res = args.func(args)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            # `jdogo compact big.json | head` closed the pipe early: stop quietly. Point stdout
+            # at devnull so the interpreter's final flush does not raise again.
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            sys.exit(0)
         sys.exit(res or 0)
     else:
         parser.print_help(sys.stderr)
