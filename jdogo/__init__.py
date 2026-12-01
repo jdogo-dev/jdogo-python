@@ -2,7 +2,7 @@
 JDogo: Ultra-compact, LLM-optimized serialization format and context management SDK.
 """
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 
 from typing import Any, IO
 import io
