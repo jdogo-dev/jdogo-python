@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jdogo"
-version = "2.1.0"
+dynamic = ["version"]
 authors = [{ name = "JDogo Project" }]
 description = "Compact, lossless text format for structured data: about half the tokens of JSON for language models, every value back exactly"
 license = "Apache-2.0"
@@ -40,6 +40,9 @@ Source = "https://github.com/jdogo-dev/jdogo-python"
 Issues = "https://github.com/jdogo-dev/jdogo-python/issues"
 Changelog = "https://github.com/jdogo-dev/jdogo-python/blob/main/CHANGELOG.md"
 Specification = "https://github.com/jdogo-dev/jdogo-spec"
+
+[tool.setuptools.dynamic]
+version = { attr = "jdogo.__version__" }
 
 [tool.setuptools]
 packages = ["jdogo"]
