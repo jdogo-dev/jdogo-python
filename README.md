@@ -106,7 +106,7 @@ res.check       # "passed": a second, independent evaluator agrees
 | Area | API |
 |---|---|
 | Encode and decode | `dumps`, `loads`, `iter_decode` |
-| Prompts | `optimize`, `format_query_prompt`, `instruction_for` |
+| Prompts | `optimize`, `on_receipt` (log or export every receipt), `format_query_prompt`, `instruction_for` |
 | Grounded answers | `ask` (group-by, top N, rank, percent and median with `allow_group_by=True`) |
 | Agents | `@jdogo_tool`, `jdogo.providers` (OpenAI and Anthropic tool calls) |
 | Web | `JDogoFastAPIMiddleware`, `jdogo_flask_response` (`Accept: application/jdogo`) |
