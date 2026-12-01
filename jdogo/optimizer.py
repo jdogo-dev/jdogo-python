@@ -3,7 +3,9 @@ AI Prompt and Token Optimizer for JDogo Python SDK.
 Uses real tiktoken BPE token counting with compact production JSON baselines.
 """
 
-from typing import Any, Union, Optional, Dict
+from typing import Any, Callable, Dict, List, Optional, Union
+import copy
+import warnings
 import json
 import re
 import time
@@ -198,6 +200,36 @@ class OptimizationResult:
         return f"OptimizationResult(chosen={self.receipt['chosen']!r}, savedTokens={self.receipt['savedTokens']})"
 
 
+_receipt_listeners: List[Callable[[Dict[str, Any]], None]] = []
+
+
+def on_receipt(listener: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
+    """Call ``listener(receipt)`` after every ``optimize()``, for logging and metrics.
+
+    Returns a function that removes the listener. Each listener gets its own copy of the
+    receipt. A listener that raises is reported with ``warnings.warn`` and never breaks
+    ``optimize()``::
+
+        stop = jdogo.on_receipt(lambda r: log.info("jdogo %s saved %s tokens", r["chosen"], r["savedTokens"]))
+    """
+    if not callable(listener):
+        raise TypeError("on_receipt needs a callable")
+    _receipt_listeners.append(listener)
+
+    def remove() -> None:
+        if listener in _receipt_listeners:
+            _receipt_listeners.remove(listener)
+    return remove
+
+
+def _notify(receipt: Dict[str, Any]) -> None:
+    for listener in list(_receipt_listeners):
+        try:
+            listener(copy.deepcopy(receipt))
+        except Exception as exc:  # a monitoring hook must never break the call it observes
+            warnings.warn(f"jdogo receipt listener {listener!r} raised {exc!r}", RuntimeWarning, stacklevel=3)
+
+
 def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> OptimizationResult:
     """Return the cheaper of JDogo and JSON for sending ``data`` to a model, with a receipt.
 
@@ -265,4 +297,6 @@ def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> Op
         "fallback": fallback,
         "encodeMs": round(jdogo_ms if chosen != "json" else json_ms, 2),
     }
+    if _receipt_listeners:
+        _notify(receipt)
     return OptimizationResult(jdogo_text if chosen != "json" else json_text, receipt)
