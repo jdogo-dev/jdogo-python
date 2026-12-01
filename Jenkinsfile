@@ -1,10 +1,7 @@
-// jdogo-python: test, build and (on a release tag, when asked) publish to PyPI.
+// jdogo-python: test and build. Publishing to PyPI is done by .github/workflows/release.yml on a vX.Y.Z tag.
 //
 // Jenkins runs in Docker with the host's Docker socket, like the other kernel-gate pipelines: each tool
 // runs in its own pinned container against the job's workspace on the host.
-//
-// Credentials (Jenkins > Credentials):
-//   pypi-api-token   Secret text: a PyPI API token scoped to the "jdogo" project
 pipeline {
   agent any
 
@@ -13,10 +10,6 @@ pipeline {
     buildDiscarder(logRotator(numToKeepStr: '20'))
     timeout(time: 30, unit: 'MINUTES')
     timestamps()
-  }
-
-  parameters {
-    booleanParam(name: 'PUBLISH', defaultValue: false, description: 'On a release tag (vX.Y.Z): upload the wheel and sdist to PyPI')
   }
 
   environment {
@@ -92,33 +85,6 @@ pipeline {
           sha256sum dist/* | tee dist/SHA256SUMS
         '''
         archiveArtifacts artifacts: 'dist/*', fingerprint: true
-      }
-    }
-
-    stage('Publish to PyPI') {
-      when {
-        allOf {
-          buildingTag()
-          expression { params.PUBLISH }
-        }
-      }
-      steps {
-        sh '''
-          VERSION="${TAG_NAME#v}"
-          grep -q "^version = \\"$VERSION\\"" pyproject.toml || { echo "Tag $TAG_NAME does not match the version in pyproject.toml"; exit 1; }
-        '''
-        withCredentials([string(credentialsId: 'pypi-api-token', variable: 'TWINE_PASSWORD')]) {
-          sh '''
-            set +x
-            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-              -e TWINE_USERNAME=__token__ -e TWINE_PASSWORD \
-              -v "$HOST_WORKSPACE":/workspace -v "$PIP_CACHE_VOLUME":/tmp/.cache/pip -w /workspace \
-              "$PYTHON_IMAGE" sh -ec '
-                python -m venv /tmp/venv
-                /tmp/venv/bin/pip install -q twine
-                /tmp/venv/bin/twine upload --non-interactive dist/*.whl dist/*.tar.gz'
-          '''
-        }
       }
     }
   }
