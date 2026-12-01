@@ -18,7 +18,7 @@ from . import legible
 from .legible import encode_legible_keys, encode_legible_keys_dense, instruction_for, format_prompt, is_plain_table
 from .optimizer import (
     estimate_tokens, calculate_savings, optimize_prompt, wrap_tool_call,
-    JDOGO_LLM_INSTRUCTION, optimize, OptimizationResult
+    JDOGO_LLM_INSTRUCTION, optimize, OptimizationResult, on_receipt
 )
 from .adapters import (
     JDogoDocumentCompressor, JDogoOutputParser, wrap_tool_function, jdogo_tool,
@@ -153,6 +153,7 @@ __all__ = [
     "optimize_prompt",
     "wrap_tool_call",
     "optimize",
+    "on_receipt",
     "OptimizationResult",
     "JDOGO_LLM_INSTRUCTION",
     "JDogoDocumentCompressor",
