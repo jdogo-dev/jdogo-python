@@ -4,7 +4,7 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
-## [2.1.0] - 2026-11-29
+## [2.1.0] - 2026-12-01
 Implements spec 2.1.
 - `optimize()`: sends JDogo or JSON, whichever costs fewer tokens once the model's instruction is counted, never a lossy format; returns a receipt with the measurements.
 - `ask()` returns the expression, the rows it used (`row_refs`) and an independent `check`; `run_compute(..., with_refs=True)` and `verify_result` for direct use.
