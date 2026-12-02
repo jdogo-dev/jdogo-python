@@ -4,7 +4,10 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
-- **Time columns (spec 2.2 draft), opt-in:** `jdogo.dumps(rows, time_deltas=True)` (or `doc_encode(..., time_deltas=True)`) writes columns of canonical UTC timestamps (`2026-11-01T08:05:51Z`, or with exactly three fraction digits) as `+t` / `+t3` differences in seconds or milliseconds. Decoding gives back the exact strings. Any other value in the column (an offset, a null, a leap second, mixed precision) keeps it as text. Readers on spec 2.1 reject these documents, so turn it on once every reader is on 2.2. Off by default: output is unchanged.
+## [2.3.0] - 2026-12-03
+
+- **Time columns (spec 2.2), opt-in:** `jdogo.dumps(rows, time_deltas=True)` (or `doc_encode(..., time_deltas=True)`) writes columns of canonical UTC timestamps (`2026-11-01T08:05:51Z`, or with exactly three fraction digits) as `+t` / `+t3` differences in seconds or milliseconds. Decoding gives back the exact strings. Any other value in the column (an offset, a null, a leap second, mixed precision) keeps it as text. Readers on spec 2.1 reject these documents, so turn it on once every reader is on 2.2. Off by default: output is unchanged.
+- **Implements spec 2.2.0:** the `spec/` pin moves to 2.2.0, and the shared `time_vectors.json` (26 cases) runs in the test suite, as it does in Java and TypeScript.
 - **Optional extras:** `pip install "jdogo[tokens]"` adds `tiktoken` for exact token counts, `jdogo[pandas]` the DataFrame helpers, `jdogo[all]` both.
 - **README:** how to install on systems whose Python is managed by the OS (`externally-managed-environment`): a virtual environment, or pipx for the command line.
 
