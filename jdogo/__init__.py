@@ -57,12 +57,15 @@ def _check_depth(obj: Any, max_depth: int = MAX_DEPTH) -> None:
             raise ValueError(f"Maximum recursion depth exceeded: {d} > {max_depth}")
         stack.extend((c, d + 1) for c in children)
 
-def dumps(obj: Any, mode: str = "compact") -> str:
+def dumps(obj: Any, mode: str = "compact", time_deltas: bool = False) -> str:
     """Serialize obj to JDogo text.
 
     mode: "compact" (default, the lossless document format, same as doc_encode and Java's
     DocCodec.encode), "typed" (!JDOGO/2), "readable" (full keys and values) or "v1" (the older
     1.x pipe-delimited format, kept only for systems that still read it; it is not lossless).
+
+    time_deltas (compact mode only, spec 2.2): write columns of canonical UTC timestamps as '+t'
+    differences. Readers on spec 2.1 reject such documents; enable it once every reader is on 2.2.
     """
     m = mode.lower()
     if m not in ("v1", "legacy"):
@@ -75,7 +78,7 @@ def dumps(obj: Any, mode: str = "compact") -> str:
         return compact_encode(obj)
     if m != "compact":
         raise ValueError(f"unknown mode {mode!r}: use compact, typed, readable or v1")
-    return doc_encode(obj)
+    return doc_encode(obj, time_deltas=time_deltas)
 
 def encode_readable(obj: Any) -> str:
     """Readable JDogo: full key names and full values, with no deltas, hoisted prefixes or ditto marks.
