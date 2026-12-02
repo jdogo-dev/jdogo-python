@@ -4,6 +4,8 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-02
+
 - **`jdogo.on_receipt(listener)`** calls `listener(receipt)` after every `optimize()`, for logging and metrics; it returns a function that removes the listener. Each listener gets its own copy, and a listener that raises is reported with `warnings.warn` instead of breaking `optimize()`. See [Logging and monitoring](https://jdogo.dev/docs/monitoring).
 
 ## [2.1.1] - 2026-12-01
