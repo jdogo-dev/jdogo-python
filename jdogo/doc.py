@@ -20,6 +20,7 @@ CONST = 3
 DICT = 4
 PREFIX = 5
 DELTA = 6
+TIME = 7  # spec 2.2: '+t' / '+t3', UTC timestamps stored as differences
 
 class Field:
     def __init__(self, name: str):
@@ -33,14 +34,92 @@ class Field:
         self.prefix: Optional[str] = None
         self.suffix: Optional[str] = None
         self.delta = False
+        self.time_unit = 0  # TIME: 0 = whole seconds ('+t'), 3 = milliseconds ('+t3')
         self.prev: Optional[int] = None
         self.prev_val: Any = None
 
 class Opts:
-    def __init__(self, nest: bool, opt: bool):
+    def __init__(self, nest: bool, opt: bool, time_deltas: bool = False):
         self.nest = nest
         self.opt = opt
+        self.time_deltas = time_deltas
         self.saw_nested = False
+
+# ------------------------------------------------------------------ timestamps (spec 2.2, '+t' and '+t3')
+# Integer calendar arithmetic (proleptic Gregorian, UTC), identical in every SDK, so a timestamp
+# always comes back as the exact same string. No date library is involved.
+
+_TS_RE = re.compile(r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}))?Z')
+_DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def _days_from_civil(y: int, m: int, d: int) -> int:
+    y -= 1 if m <= 2 else 0
+    era = y // 400
+    yoe = y - era * 400
+    doy = (153 * (m - 3 if m > 2 else m + 9) + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+
+def _civil_from_days(z: int) -> Tuple[int, int, int]:
+    z += 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return yoe + era * 400 + (1 if m <= 2 else 0), m, d
+
+
+TIME_MIN_SECONDS = _days_from_civil(1, 1, 1) * 86400
+TIME_MAX_SECONDS = _days_from_civil(9999, 12, 31) * 86400 + 86399
+
+
+def parse_timestamp(s: str) -> Optional[Tuple[int, int]]:
+    """(unit, value) for a canonical UTC timestamp: 'YYYY-MM-DDTHH:MM:SSZ' -> (0, seconds since 1970) or
+    'YYYY-MM-DDTHH:MM:SS.sssZ' -> (3, milliseconds since 1970). None for anything else, including dates
+    that do not exist, leap seconds and years before 0001."""
+    m = _TS_RE.fullmatch(s)
+    if m is None:
+        return None
+    y, mo, d, h, mi, sec = (int(m.group(i)) for i in range(1, 7))
+    if y < 1 or not 1 <= mo <= 12 or h > 23 or mi > 59 or sec > 59:
+        return None
+    dim = 29 if mo == 2 and y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) else _DAYS_IN_MONTH[mo - 1]
+    if not 1 <= d <= dim:
+        return None
+    seconds = _days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec
+    if m.group(7) is None:
+        return 0, seconds
+    return 3, seconds * 1000 + int(m.group(7))
+
+
+def format_timestamp(unit: int, value: int) -> Optional[str]:
+    """The canonical string for a '+t' (unit 0) or '+t3' (unit 3) value, or None when it is outside 0001-9999."""
+    seconds, millis = (value, 0) if unit == 0 else (value // 1000, value % 1000)
+    if not TIME_MIN_SECONDS <= seconds <= TIME_MAX_SECONDS:
+        return None
+    days, rem = divmod(seconds, 86400)
+    y, mo, d = _civil_from_days(days)
+    out = f"{y:04d}-{mo:02d}-{d:02d}T{rem // 3600:02d}:{rem // 60 % 60:02d}:{rem % 60:02d}"
+    return out + (f".{millis:03d}Z" if unit == 3 else "Z")
+
+
+def time_column(vals: List[Any]) -> Optional[Tuple[int, List[int]]]:
+    """(unit, values) when every value is a canonical timestamp of the same precision, else None."""
+    unit, out = None, []
+    for v in vals:
+        if not isinstance(v, str):
+            return None
+        t = parse_timestamp(v)
+        if t is None or (unit is not None and t[0] != unit):
+            return None
+        unit = t[0]
+        out.append(t[1])
+    return (unit, out) if unit is not None else None
 
 def is_plain_object(v: Any) -> bool:
     return isinstance(v, dict)
@@ -305,7 +384,7 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
                         handled = True
 
         if not handled and o.opt and len(non_absent) == len(maps) and len(maps) >= 2:
-            if optimize_leaf(f, non_absent):
+            if optimize_leaf(f, non_absent, o):
                 fields.append(f)
                 continue
         fields.append(f)
@@ -369,13 +448,20 @@ def snap_prefix(strs: List[str]) -> str:
 def _canonical_int(s: str) -> bool:
     return 0 < len(s) <= 17 and s.isascii() and s.isdigit() and (len(s) == 1 or s[0] != "0")
 
-def optimize_leaf(f: 'Field', vals: List[Any]) -> bool:
+def optimize_leaf(f: 'Field', vals: List[Any], o: Optional[Opts] = None) -> bool:
     """Choose a column form exactly as the Java codec does. Returns True when one was chosen."""
     first = vals[0]
     if all(deep_same(v, first) for v in vals) and (first is None or isinstance(first, (str, int, float, bool, list, dict))):
         f.kind = CONST
         f.const_val = first
         return True
+    if o is not None and o.time_deltas:
+        tc = time_column(vals)
+        if tc is not None:
+            f.kind = TIME
+            f.time_unit = tc[0]
+            f.delta = True
+            return True
     n = len(vals)
     if n >= 4 and all(is_integer(v) for v in vals):
         prev, deltas = 0, []
@@ -458,6 +544,8 @@ def write_header_specs(fields: List[Field]) -> str:
                 s += "+"
         elif f.kind == DELTA:
             s += "+"
+        elif f.kind == TIME:
+            s += "+t3" if f.time_unit == 3 else "+t"
         parts.append(s)
     return ",".join(parts)
 
@@ -549,6 +637,13 @@ def write_leaf(f: Field, v: Any, in_wrap: bool) -> str:
         diff = cur if f.prev is None else cur - f.prev
         f.prev = cur
         return str(diff)
+    if f.kind == TIME:
+        t = parse_timestamp(v)
+        assert t is not None and t[0] == f.time_unit  # checked when the column form was chosen
+        cur = t[1]
+        diff = cur if f.prev is None else cur - f.prev
+        f.prev = cur
+        return str(diff)
     return write_inline(v, in_wrap, False)
 
 def encode_table(prefix: str, fields: List[Field], maps: List[Dict[str, Any]], keys: Optional[List[str]]) -> Optional[str]:
@@ -606,11 +701,14 @@ def encode_with(v: Any, o: Opts) -> Optional[str]:
         return encode_table("@=", fields, one, None)
     return None
 
-def encode(v: Any) -> str:
-    o = Opts(True, True)
+def encode(v: Any, time_deltas: bool = False) -> str:
+    """The compact document. time_deltas=True (spec 2.2) writes columns of canonical UTC timestamps
+    ('2026-11-01T08:05:51Z', or with exactly 3 fraction digits) as '+t' / '+t3' differences. Readers
+    that only know spec 2.1 reject such documents, so turn it on once every reader is on 2.2."""
+    o = Opts(True, True, time_deltas)
     best = encode_with(v, o)
     if best is not None and o.saw_nested:
-        flat = encode_with(v, Opts(False, True))
+        flat = encode_with(v, Opts(False, True, time_deltas))
         if flat is not None and len(flat) < len(best):
             best = flat
     if best is None or len(best) < 256:
@@ -897,6 +995,20 @@ def parse_spec(c: Cursor) -> Field:
             mod = c.peek()
             c.p += 1
             if mod == '+':
+                if not c.eof() and c.peek() == 't':
+                    # '+t' / '+t3' (spec 2.2): a column of UTC timestamps stored as differences. It stands alone.
+                    if f.kind == PREFIX:
+                        raise c.err("'+t' cannot follow a prefix or suffix")
+                    c.p += 1
+                    f.time_unit = 0
+                    if not c.eof() and c.peek() == '3':
+                        c.p += 1
+                        f.time_unit = 3
+                    f.kind = TIME
+                    f.delta = True
+                    if not c.eof() and c.peek() in ('^', '$', '+'):
+                        raise c.err("'+t' takes no other modifier")
+                    break
                 if f.kind == PREFIX:
                     f.delta = True
                 else:
@@ -1030,6 +1142,15 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         cur = add_delta(f.prev, diff, c)
         f.prev = cur
         return cur
+    if f.kind == TIME:
+        diff_tok = parse_token(c, in_wrap)
+        diff = delta_int(diff_tok, c)
+        cur = add_delta(f.prev, diff, c)
+        text = format_timestamp(f.time_unit, cur)
+        if text is None:
+            raise c.err("timestamp out of range")
+        f.prev = cur
+        return text
     if not in_wrap and c.peek() == '^':
         p = c.p
         q = p + 1
