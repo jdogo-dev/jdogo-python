@@ -4,6 +4,9 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
+- **Optional extras:** `pip install "jdogo[tokens]"` adds `tiktoken` for exact token counts, `jdogo[pandas]` the DataFrame helpers, `jdogo[all]` both.
+- **README:** how to install on systems whose Python is managed by the OS (`externally-managed-environment`): a virtual environment, or pipx for the command line.
+
 ## [2.2.0] - 2026-12-02
 
 - **`jdogo.on_receipt(listener)`** calls `listener(receipt)` after every `optimize()`, for logging and metrics; it returns a function that removes the listener. Each listener gets its own copy, and a listener that raises is reported with `warnings.warn` instead of breaking `optimize()`. See [Logging and monitoring](https://jdogo.dev/docs/monitoring).

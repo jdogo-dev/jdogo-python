@@ -49,7 +49,23 @@ Every case, model call and measurement: [jdogo.dev/benchmarks](https://jdogo.dev
 pip install jdogo
 ```
 
-For exact token counts in `optimize()`, also install `tiktoken`; without it, counts are estimated (within about 15%). pandas is optional and only used by the DataFrame helpers.
+Optional extras:
+
+| Install | Adds |
+|---|---|
+| `pip install "jdogo[tokens]"` | exact token counts in `optimize()` with `tiktoken`; without it, counts are estimated (within about 15%) |
+| `pip install "jdogo[pandas]"` | the DataFrame helpers |
+| `pip install "jdogo[all]"` | both |
+
+On Ubuntu 23.04+, Debian 12+ and other systems whose Python is managed by the OS, `pip install` outside a virtual environment stops with `error: externally-managed-environment`. Install into a virtual environment, or use pipx for the command line only:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install jdogo
+```
+
+```bash
+pipx install jdogo
+```
 
 ## Quick start
 
