@@ -164,6 +164,7 @@ class TestCliAndAi(unittest.TestCase):
                     grounded=opts.get("grounded", False),
                     id_column=opts.get("id_column"),
                     ground_max_rows=opts.get("ground_max_rows", 200),
+                    number_rows=opts.get("number_rows", True),
                 )
                 self.assertEqual(prompt, vec["prompt"], f"{name} prompt mismatch")
 

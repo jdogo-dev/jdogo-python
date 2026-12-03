@@ -82,20 +82,21 @@ class JDogoOutputParser:
         self.mode = mode
 
     def get_format_instructions(self) -> str:
-        sep = "|" if self.mode == "v1" else ","
-        base = JDOGO_LLM_INSTRUCTION if self.mode == "v1" else DOC_INSTRUCTION
-        if self.fields:
-            fields_str = ",".join(self.fields)
-            return (
-                f"{base}\n"
-                f"Your response MUST start with the header '@{fields_str}' on the first line, "
-                f"followed by data rows separated by '{sep}'. Do not include markdown fences or explanation."
-            )
-        return (
-            f"{base}\n"
-            f"Your response MUST start with '@col1,col2,...' followed by data rows separated by '{sep}'. "
-            f"Do not include markdown code fences or conversational prose."
-        )
+        if self.mode == "v1":
+            sep = "|"
+            if self.fields:
+                return (f"{JDOGO_LLM_INSTRUCTION}\nYour response MUST start with the header '@{','.join(self.fields)}' on the first "
+                        f"line, followed by data rows separated by '{sep}'. Do not include markdown fences or explanation.")
+            return (f"{JDOGO_LLM_INSTRUCTION}\nYour response MUST start with '@col1,col2,...' followed by data rows separated "
+                    f"by '{sep}'. Do not include markdown code fences or conversational prose.")
+        # Show the exact first line and the value rules: without them models wrote "not fragile" for false and
+        # reasoned longer than for JSON (benchmark run 2, 2026-12-03).
+        header = "@" + ",".join(self.fields) if self.fields else "@ followed by the column names, comma-separated"
+        return ("Write the answer as a JDogo table and nothing else: no code fences, no prose.\n"
+                f"Line 1: {header}\n"
+                "Then one line per row: the values in that column order, separated by commas.\n"
+                "Values: true or false for yes/no, ~ for a missing or null value, numbers as plain digits. "
+                "Put a value in double quotes if it contains a comma or a double quote.")
 
     def parse(self, text: str) -> List[Dict[str, Any]]:
         cleaned = text.strip()
