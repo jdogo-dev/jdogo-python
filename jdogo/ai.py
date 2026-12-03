@@ -206,7 +206,7 @@ def format_query_prompt(
     id_column: Optional[str] = None,
     ground_max_rows: int = 200,
     plain_csv: bool = False,
-    number_rows: bool = False
+    number_rows: bool = True
 ) -> str:
     """
     Formats a prompt pairing data with a question.
