@@ -453,3 +453,30 @@ def sse_event(item: Union[ContextSnapshot, ContextDelta]) -> str:
         kind, version = "DELTA_PUBLISHED", item.target_version
     data = "".join(f"data: {ln}\n" for ln in item.to_wire().split("\n"))
     return f"event: {kind}\nid: {item.tenant_id}:{item.context_id}:{version}\n{data}\n"
+
+
+CONTEXT_MODEL_INSTRUCTION = (
+    "Context: the SNAPSHOT lists the state, one field = value per line (objects in {}, lists in [], ~ inside them is "
+    "null). Each DELTA after it is applied in order: 'add path = value' adds a field, 'set path = value' replaces it, "
+    "'remove path' deletes it; a path names nested fields with dots, and null means the value is null.")
+
+
+def format_for_model(items) -> str:
+    """Snapshots and deltas for a model to read: the same content as the wire format, without the hashes, digests,
+    tenant and timestamps a model never needs, and with operations as words. In the wire form '~' marks both a
+    replacement and a null ('~eta=~'), which Claude Haiku 5.5 read as "unchanged" (benchmark run 2). Not a wire
+    format: it cannot be decoded or verified."""
+    out = []
+    for it in items:
+        if isinstance(it, ContextSnapshot):
+            out.append(f"SNAPSHOT v{it.version}")
+            for k, v in it.state.items():
+                out.append(_encode_key(k) + " = " + ("null" if v is None else encode_value(v)))
+        else:
+            out.append(f"DELTA v{it.base_version} -> v{it.target_version}")
+            for m in it.mutations:
+                if m.op == "remove":
+                    out.append(f"remove {m.path}")
+                else:
+                    out.append(f"{'add' if m.op == 'add' else 'set'} {m.path} = " + ("null" if m.value is None else encode_value(m.value)))
+    return "\n".join(out)
