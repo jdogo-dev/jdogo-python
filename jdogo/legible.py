@@ -1219,14 +1219,16 @@ def table_rows(data: str) -> int:
     return sum(1 for line in data[nl + 1:].split("\n") if line)
 
 
-def layout_counted(instruction: str, data: str, question: str, number_rows: bool = False) -> str:
+def layout_counted(instruction: str, data: str, question: str, number_rows: bool = True) -> str:
     """Layout AUTO uses for JDogo tables: the data label carries the row count ("Data (60 rows):").
     On Gemini 2.5 Flash this raised exact counting answers from 20/66 to 29/66 (p = 0.004).
 
-    number_rows (off by default) numbers each row of a table of NUMBER_ROWS_FROM rows or more. Benchmark run 2
+    number_rows (on by default) numbers each row of a table of NUMBER_ROWS_FROM rows or more. Benchmark run 2
     (December 2026): small models gain on counting questions (Qwen3.8 Flash +5.6 pts, p 0.01; DeepSeek V4.1 Flash
     +4.9 pts, p 0.004), while Luna, Haiku and Gemini 3.8 Flash are unchanged and Sonnet 5.5 is 2.8 pts lower
-    (not significant). It costs 5-10% more input tokens. For exact counts, ask() is the better tool."""
+    (not significant). It costs 5-10% more input tokens; turn it off for large models to save them. Without it,
+    Qwen3.8 Flash fell 11 points behind JSON on new data (answers cut off while counting). For exact counts, ask()
+    is the better tool."""
     rows = table_rows(data)
     if rows < 0:
         return layout(instruction, data, question)
@@ -1290,7 +1292,7 @@ def is_plain_table(payload: str) -> bool:
     return True
 
 
-def format_prompt(data: Any, question: str, plain_csv: bool = False, number_rows: bool = False) -> str:
+def format_prompt(data: Any, question: str, plain_csv: bool = False, number_rows: bool = True) -> str:
     """Full prompt for one question over data, in the layout JDogo AUTO sends. number_rows: see layout_counted."""
     payload = encode_legible_keys(data, question)
     if plain_csv and is_plain_table(payload):

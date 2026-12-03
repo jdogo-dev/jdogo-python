@@ -62,8 +62,12 @@ class TestLegibleEncoderParity(unittest.TestCase):
         rows = [{"tx_id": "TX_%d" % i, "amount": i + 0.5} for i in range(1, 30)]
         p = format_prompt(rows, "Total?")
         self.assertTrue(p.startswith("Data is a CSV table of 29 rows"))
-        self.assertIn("\n\nData (29 rows):\n@tx_id,amount\nTX_1,1.5\n", p)
-        self.assertNotIn("Rows are numbered", p)    # tried and removed: no gain on new data (benchmark run 2)
+        # Tables of 20+ rows are numbered by default (spec 2.3 rule 3.4); number_rows=False turns it off
+        self.assertIn("\n\nData (29 rows):\n@tx_id,amount\n1. TX_1,1.5\n", p)
+        self.assertIn("Rows are numbered 1., 2., ... to help counting", p)
+        off = format_prompt(rows, "Total?", number_rows=False)
+        self.assertIn("\n\nData (29 rows):\n@tx_id,amount\nTX_1,1.5\n", off)
+        self.assertNotIn("Rows are numbered", off)
         short = format_prompt(rows[:5], "Total?")
         self.assertIn("\n\nData (5 rows):\n@tx_id,amount\nTX_1,1.5\n", short)
         self.assertTrue(p.endswith("\n\nQuestion: Total?"))
