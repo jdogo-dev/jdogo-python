@@ -8,6 +8,7 @@ Matches com.jdogo.core.doc.DocCodec in Java byte-for-byte.
 
 from typing import Any, List, Dict, Optional, Tuple, Union
 import json
+import decimal
 import math
 import re
 
@@ -247,6 +248,24 @@ def text_int(tok: str) -> int:
         from decimal import Decimal
         return int(Decimal(tok))
 
+def js_number(x: float) -> str:
+    """The shortest digits of x, spelled as ECMAScript's Number.prototype.toString spells them (spec 2.3 rule 5.7):
+    plain decimals from 1e-6 up to 1e21, otherwise d.ddde+N / d.ddde-N. Every SDK writes compact numbers this way."""
+    sign, digits, exp = decimal.Decimal(repr(abs(x))).normalize().as_tuple()
+    ds = "".join(map(str, digits))
+    k = len(ds)
+    n = k + exp   # x = 0.ds x 10^n
+    out = "-" if x < 0 else ""
+    if k <= n <= 21:
+        return out + ds + "0" * (n - k)
+    if 0 < n <= 21:
+        return out + ds[:n] + "." + ds[n:]
+    if -6 < n <= 0:
+        return out + "0." + "0" * (-n) + ds
+    e = n - 1
+    return out + ds[0] + ("." + ds[1:] if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
+
+
 def num_token(n: Union[int, float]) -> str:
     if isinstance(n, int) and not isinstance(n, bool):
         return int_text(n)
@@ -254,7 +273,7 @@ def num_token(n: Union[int, float]) -> str:
         return "null"
     if n == int(n) and abs(n) < 1e15:
         return str(int(n))
-    s = str(n)
+    s = js_number(n)
     if s.startswith("0."):
         return s[1:]
     if s.startswith("-0."):
@@ -389,25 +408,85 @@ def build_fields(maps: List[Dict[str, Any]], o: Opts) -> Optional[List[Field]]:
                 continue
         fields.append(f)
 
+    if o.opt:
+        collapse_guard(fields, keys, maps)
     return fields
+
+
+COLLAPSE_THRESHOLD = 0.5
+_COLLAPSE_SAMPLE_ROWS = 256
+
+
+def collapse_guard(fields: List[Field], keys: List[str], maps: List[Dict[str, Any]]) -> None:
+    """Java's applyCollapseGuard: a hoisted prefix or suffix must not leave a column printing the same cells as
+    another column in half the rows or more (user_77 -> 77 next to id 77); models misread such columns.
+    Tries prefix and suffix, then suffix only, then prefix only, else writes the values plainly."""
+    from .legible import _scalar_text, _strip_affix16  # same text rules as the prompt encoder
+    n_rows = min(len(maps), _COLLAPSE_SAMPLE_ROWS)
+    if n_rows < 2 or len(fields) < 2:
+        return
+    raw = [[_scalar_text(maps[r].get(k)) for r in range(n_rows)] for k in keys]
+    limit = math.ceil(n_rows * COLLAPSE_THRESHOLD)
+
+    def collides(k: int, pfx: Optional[str], sfx: Optional[str]) -> bool:
+        for j, g in enumerate(fields):
+            if j == k or not (g.kind == ANY or (g.kind == PREFIX and not g.delta)):
+                continue
+            hits = 0
+            for r in range(n_rows):
+                mine = _strip_affix16(raw[k][r], pfx, sfx)
+                theirs = _strip_affix16(raw[j][r], g.prefix, g.suffix) if g.kind == PREFIX else raw[j][r]
+                if mine is not None and mine == theirs:
+                    hits += 1
+                    if hits >= limit:
+                        return True
+        return False
+
+    for k, f in enumerate(fields):
+        if f.kind != PREFIX or f.delta:
+            continue
+        pfx, sfx = f.prefix, f.suffix
+        candidates = [(pfx, sfx)]
+        if pfx and sfx:
+            candidates += [(None, sfx), (pfx, None)]
+        for cp, cs in candidates:
+            if not collides(k, cp, cs):
+                f.prefix, f.suffix = cp, cs
+                break
+        else:
+            f.kind, f.prefix, f.suffix = ANY, None, None
 
 # ------------------------------------------------------------------ column choices (port of the Java codec's optimizeLeaf)
 
+def _len16(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
 def _tok_est(s: str) -> int:
-    """The Java codec's calibrated token estimate: digit runs cost 1 per 3, letter runs 1 per 4, other symbols 1."""
-    tokens, i, n = 0, 0, len(s)
+    """The Java codec's calibrated token estimate: digit runs cost 1 per 3, letter runs 1 per 4, other symbols 1.
+    Counted over UTF-16 code units, as Java and TypeScript count them (an emoji is two units, so two symbols)."""
+    units = s.encode("utf-16-le")
+    u = [units[k] | (units[k + 1] << 8) for k in range(0, len(units), 2)]
+    tokens, i, n = 0, 0, len(u)
+
+    def is_digit(x: int) -> bool:
+        return 0x30 <= x <= 0x39
+
+    def is_letter(x: int) -> bool:
+        return not (0xD800 <= x <= 0xDFFF) and chr(x).isalpha()
+
     while i < n:
-        c = s[i]
+        c = u[i]
         j = i
-        if "0" <= c <= "9":
-            while j < n and "0" <= s[j] <= "9":
+        if is_digit(c):
+            while j < n and is_digit(u[j]):
                 j += 1
             tokens += (j - i + 2) // 3
-        elif c.isalpha():
-            while j < n and s[j].isalpha():
+        elif is_letter(c):
+            while j < n and is_letter(u[j]):
                 j += 1
             tokens += max(1, (j - i + 2) // 4)
-        elif c.isspace():
+        elif not (0xD800 <= c <= 0xDFFF) and chr(c).isspace():
             j += 1
         else:
             j += 1
@@ -482,7 +561,7 @@ def optimize_leaf(f: 'Field', vals: List[Any], o: Optional[Opts] = None) -> bool
     pfx = snap_prefix(vals)
     sfx = snap_suffix(vals, len(pfx))
     can_dict = n >= 4 and len(distinct) <= 99 and len(distinct) * 2 <= n
-    can_affix = n >= 3 and (len(pfx) >= 2 or len(sfx) >= 2)
+    can_affix = n >= 3 and (_len16(pfx) >= 2 or _len16(sfx) >= 2)
     if not can_dict and not can_affix:
         return False
     plain = sum(_tok_est_str(v) for v in vals)
@@ -614,6 +693,8 @@ def is_repeat_shorter(v: Any) -> bool:
     if isinstance(v, int):
         return v <= -10 or v >= 10
     if isinstance(v, float):
+        if v == int(v) and abs(v) < 1e15:
+            return v <= -10 or v >= 10   # written as an integer (spec 2.3 rule 1.1), so the integer rule applies
         return True
     return False
 

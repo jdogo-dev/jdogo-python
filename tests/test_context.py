@@ -22,6 +22,7 @@ class SharedVectors(unittest.TestCase):
                 self.assertEqual(d.to_wire(), c["delta"])
                 self.assertEqual(cx.encode_value(cx.apply(v1, d).state), c["applied"])
                 self.assertEqual(cx.encode_envelope(d, "billing-svc", KEY), c["envelope"])
+                self.assertEqual(cx.format_for_model([v1, d]), c["modelView"])
 
     def test_reads_what_java_wrote(self):
         for c in VECTORS["cases"]:
