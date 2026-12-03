@@ -12,25 +12,29 @@ import re
 
 COMPUTE_INSTRUCTION = (
     "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col) | [top|bottom] group by col with count|sum(col)|avg(col).\n"
-    "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
+    "Operators: = != < <= > >= in [..] and or not. is null (null or missing) / is not null / is missing (no such field) / is present (field there, even if null)\n"
+    "min(col) and max(col) also work on text and timestamps. Nested fields: write customer.city.\n"
     "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
     "Examples:\n"
     '  count where status = "SHIPPED"\n'
     '  count distinct(city)\n'
     '  group by team with sum(points)\n'
     '  count where items.length >= 3\n'
+    "Always answer with an expression, even when the schema already shows the number.\n"
     "Answer with one line: the expression only."
 )
 
 COMPUTE_ROUTING_INSTRUCTION = (
     "Write a query expression to answer the question: count | count distinct(col) | sum(col) | avg(col) | min(col) | max(col).\n"
-    "Operators: = != < <= > >= in [..] is null / is not null and or not\n"
+    "Operators: = != < <= > >= in [..] and or not. is null (null or missing) / is not null / is missing (no such field) / is present (field there, even if null)\n"
+    "min(col) and max(col) also work on text and timestamps. Nested fields: write customer.city.\n"
     "For lists items[], write items.sku or items.length. Use double quotes for strings.\n"
     "Examples:\n"
     '  count where status = "SHIPPED"\n'
     '  count distinct(city)\n'
     '  count where items.length >= 3\n'
     "If the question asks to list records, retrieve specific fields, look up an entity, or perform operations not supported by the grammar (such as group-by, percentage/ratios, or row arithmetic like price * qty), answer: NEED_ROWS.\n"
+    "Always answer with an expression when the grammar can express the question, even when the schema already shows the number.\n"
     "Answer with one line: the expression only, or NEED_ROWS."
 )
 
@@ -167,6 +171,22 @@ class IsNotNull(Cond):
 
     def __repr__(self):
         return f"{'.'.join(self.path)} is not null"
+
+class IsMissing(Cond):
+    """The field is not there at all (a null value is not missing)."""
+    def __init__(self, path: List[str]):
+        self.path = path
+
+    def __repr__(self):
+        return f"{'.'.join(self.path)} is missing"
+
+class IsPresent(Cond):
+    """The field is there, whatever its value (null included)."""
+    def __init__(self, path: List[str]):
+        self.path = path
+
+    def __repr__(self):
+        return f"{'.'.join(self.path)} is present"
 
 class Query(ASTNode):
     def __init__(self, agg: Union[Agg, GroupBy], cond: Optional[Cond] = None):
@@ -556,6 +576,11 @@ class Parser:
         tok = self.current()
         if tok[0] == "IS":
             self.consume("IS")
+            nxt = self.current()
+            if nxt[0] == "IDENT" and str(nxt[1]).lower() in ("missing", "present"):
+                # 'missing' and 'present' are not reserved words; they only mean this after 'is'
+                self.consume()
+                return IsMissing(path) if str(nxt[1]).lower() == "missing" else IsPresent(path)
             if self.peek_type() == "NOT":
                 self.consume("NOT")
                 self.consume("NULL")
@@ -601,6 +626,42 @@ def is_group_by_query(expr_str: Optional[str]) -> bool:
 # ---------------------------------------------------------------------------
 # Evaluator
 # ---------------------------------------------------------------------------
+
+def _resolve_path(path: Optional[List[str]], rows: List[Any]) -> None:
+    """A leaf name that is not a top-level column but sits under exactly one nested object or list
+    (``city`` for ``customer.city``) is completed in place. Anything else is left for validation."""
+    if not path or not rows:
+        return
+    head = path[0]
+    sample = [r for r in rows[:200] if isinstance(r, dict)]
+    if any(head in r for r in sample) or head.lower() in ("length", "size"):
+        return
+    parents = set()
+    for r in sample:
+        for k, v in r.items():
+            if isinstance(v, dict) and head in v:
+                parents.add(k)
+            elif isinstance(v, list) and any(isinstance(i, dict) and head in i for i in v):
+                parents.add(k)
+    if len(parents) == 1:
+        path.insert(0, parents.pop())
+
+
+def _resolve_query(q: Any, rows: List[Any]) -> None:
+    if isinstance(q, Query):
+        _resolve_query(q.agg, rows)
+        for p in (_get_cond_paths(q.cond) if q.cond is not None else []):
+            _resolve_path(p, rows)
+    elif isinstance(q, Ratio):
+        _resolve_query(q.num, rows)
+        if q.den is not None:
+            _resolve_query(q.den, rows)
+    elif isinstance(q, GroupBy):
+        _resolve_path(q.group_path, rows)
+        _resolve_query(q.agg, rows)
+    elif isinstance(q, Agg):
+        _resolve_path(q.path, rows)
+
 
 def _validate_path(path: List[str], rows: List[Any]) -> None:
     if not path or not rows:
@@ -655,6 +716,27 @@ def _get_path_values(obj: Any, path: List[str]) -> List[Any]:
             res.extend(_get_path_values(item, path))
         return res
     raise EvalError(f"Cannot traverse path '{curr}' on non-object {type(obj).__name__}")
+
+
+def _field_present(obj: Any, path: List[str]) -> List[bool]:
+    """For each place the path leads to, whether its last field is there (null counts as there)."""
+    if not path:
+        return [True]
+    if isinstance(obj, list):
+        res: List[bool] = []
+        for item in obj:
+            res.extend(_field_present(item, path))
+        return res
+    if not isinstance(obj, dict):
+        return [False]
+    if path[0] not in obj:
+        return [False]
+    if len(path) == 1:
+        return [True]
+    nxt = obj[path[0]]
+    if nxt is None:
+        return [False]
+    return _field_present(nxt, path[1:])
 
 
 def _compare_values(a: Any, op: str, b: Any) -> bool:
@@ -714,7 +796,7 @@ def _compare_values(a: Any, op: str, b: Any) -> bool:
 
 
 def _get_cond_paths(c: Cond) -> List[List[str]]:
-    if isinstance(c, (Compare, In, IsNull, IsNotNull)):
+    if isinstance(c, (Compare, In, IsNull, IsNotNull, IsMissing, IsPresent)):
         return [c.path]
     if isinstance(c, (And, Or)):
         return _get_cond_paths(c.left) + _get_cond_paths(c.right)
@@ -788,6 +870,10 @@ def _eval_cond(cond: Cond, row: Any) -> bool:
     if isinstance(cond, IsNotNull):
         vals = _get_path_values(row, cond.path)
         return any(v is not None for v in vals)
+    if isinstance(cond, IsMissing):
+        return not any(_field_present(row, cond.path))
+    if isinstance(cond, IsPresent):
+        return any(_field_present(row, cond.path))
     raise EvalError(f"Unknown condition type: {type(cond).__name__}")
 
 
@@ -902,6 +988,8 @@ def run_compute(expr: str, data: Any, with_refs: bool = False) -> Dict[str, Any]
         return _fail_res(f"Parse error: {err_msg}")
     except Exception as e:
         return _fail_res(f"Parse error: {str(e)}")
+
+    _resolve_query(query, data)
 
     return _evaluate(query, data, with_refs)
 
@@ -1052,9 +1140,16 @@ def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[st
             vals = _collect_aggregate_values(r, agg_path, query.cond)
             for v in vals:
                 if v is not None:
+                    if isinstance(v, str) and agg_name in ("min", "max"):
+                        values.append(v)   # text and ISO timestamps compare as text
+                        continue
                     if not isinstance(v, (int, float)) or isinstance(v, bool):
                         return _fail_res(f"Non-numeric value in {agg_name}: {v}")
                     values.append(v)
+        if values and agg_name in ("min", "max"):
+            n_text = sum(isinstance(v, str) for v in values)
+            if 0 < n_text < len(values):
+                return _fail_res(f"Mixed text and numbers in {agg_name}")
 
         if agg_name == "sum":
             res = sum(values) if values else 0
@@ -1159,6 +1254,14 @@ def _holds(c: Cond, row: Any) -> bool:
         return _flat(row, c.path) is None
     if isinstance(c, IsNotNull):
         return _flat(row, c.path) is not None
+    if isinstance(c, IsMissing):
+        if len(c.path) != 1 or not isinstance(row, dict):
+            raise _NotCheckable("nested path")
+        return c.path[0] not in row
+    if isinstance(c, IsPresent):
+        if len(c.path) != 1 or not isinstance(row, dict):
+            raise _NotCheckable("nested path")
+        return c.path[0] in row
     if isinstance(c, In):
         v = _flat(row, c.path)
         if v is None:
@@ -1202,6 +1305,8 @@ def _recompute(q: Query, data: List[Any]) -> Any:
         if any(isinstance(v, bool) for v in values) and any(_is_num(v) for v in values):
             raise _NotCheckable("mixed types")
         return len({(("n", float(v)) if _is_num(v) else (type(v).__name__, v)) for v in values})
+    if agg.name in ("min", "max") and values and all(isinstance(v, str) for v in values):
+        return min(values) if agg.name == "min" else max(values)
     if any(not _is_num(v) for v in values):
         raise _NotCheckable("non-numeric values")
     if agg.name == "sum":
@@ -1223,6 +1328,8 @@ def _recompute(q: Query, data: List[Any]) -> Any:
 def _close(a: Any, b: Any) -> bool:
     if a is None or b is None:
         return a is None and b is None
+    if isinstance(a, str) or isinstance(b, str):
+        return a == b
     return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
 
 
@@ -1235,12 +1342,14 @@ def verify_result(expr: str, data: Any, value: Any) -> str:
         rows = data if isinstance(data, list) else [data] if isinstance(data, dict) else None
         if rows is None:
             return "not checked: data is not a list of records"
-        expected = _recompute(parse_expression(expr), rows)
+        q = parse_expression(expr)
+        _resolve_query(q, rows)
+        expected = _recompute(q, rows)
     except _NotCheckable as e:
         return f"not checked: {e}"
     except Exception as e:  # the check must never break ask()
         return f"not checked: {type(e).__name__}"
-    if isinstance(value, bool) or (value is not None and not _is_num(value)):
+    if isinstance(value, bool) or (value is not None and not _is_num(value) and not isinstance(value, str)):
         return "not checked: non-numeric result"
     return "passed" if _close(value, expected) else f"mismatch: compute={value!r}, recount={expected!r}"
 
@@ -1248,6 +1357,9 @@ def verify_result(expr: str, data: Any, value: Any) -> str:
 # ---------------------------------------------------------------------------
 # Schema Card Generator
 # ---------------------------------------------------------------------------
+
+_ISO_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+
 
 def generate_schema_card(data: Any) -> str:
     """Generates byte-identical schema card for tabular data."""
@@ -1316,6 +1428,7 @@ def generate_schema_card(data: Any) -> str:
             return []
 
     for col in cols:
+        missing_count = 0
         if col.endswith("[]"):
             base_parts = col[:-2].split(".")
             lens = []
@@ -1364,7 +1477,11 @@ def generate_schema_card(data: Any) -> str:
                                 null_count += 1
         else:
             null_count = 0
+            missing_count = 0
             for r in data:
+                if not any(_field_present(r, parts)):
+                    missing_count += 1   # the field is not there at all
+                    continue
                 row_vals = get_values(r, parts)
                 if not row_vals or any(v is None for v in row_vals):
                     null_count += 1
@@ -1408,11 +1525,17 @@ def generate_schema_card(data: Any) -> str:
             if len(distinct) <= 30:
                 sorted_d = sorted(distinct)
                 desc = json.dumps(sorted_d)
+            elif all(_ISO_TS.match(v) for v in distinct):
+                desc = f"{len(distinct)} timestamps, {min(distinct)}..{max(distinct)}"
             else:
                 examples = [json.dumps(s) for s in distinct[:3]]
                 desc = f"{len(distinct)} values [e.g. {', '.join(examples)}]"
 
-        type_desc = f"{col_type}, nulls: {null_count}" if null_count > 0 else col_type
+        type_desc = col_type
+        if null_count > 0:
+            type_desc += f", nulls: {null_count}"
+        if "[]" not in col and missing_count > 0:
+            type_desc += f", missing: {missing_count}"
         lines.append(f"- {col} ({type_desc}): {desc}")
 
     return "\n".join(lines)
@@ -1422,12 +1545,23 @@ def generate_schema_card(data: Any) -> str:
 # Prompt Formatter & Answer Parser
 # ---------------------------------------------------------------------------
 
+_ANSWER_FORMAT = re.compile(r"\s*(?:Respond|Reply|Answer) (?:with )?only[^.?!]*[.?!]?\s*$", re.IGNORECASE)
+
+
+def _question_for_compute(question: Optional[str]) -> str:
+    """The question without a trailing answer-format sentence ("Respond with only the number."):
+    the compute prompt asks for an expression, and models obey the last instruction they read."""
+    q = question.strip() if question else ""
+    stripped = _ANSWER_FORMAT.sub("", q).strip()
+    return stripped or q
+
+
 def format_compute_prompt(question: str, data: Any, view: str = "schema") -> str:
     """
     Builds an LLM prompt for compute mode.
     view: 'schema' (default, schema card) or 'full' (full JDogo AUTO data block).
     """
-    q_str = question.strip() if question else ""
+    q_str = _question_for_compute(question)
     if view == "schema":
         card = generate_schema_card(data)
         return (
@@ -1454,7 +1588,7 @@ def format_routing_prompt(question: str, data: Any) -> str:
     Builds the standardized routing prompt with schema card.
     Matches the exact prompt tested in E7.
     """
-    q_str = question.strip() if question else ""
+    q_str = _question_for_compute(question)
     card = generate_schema_card(data)
     return f"{COMPUTE_ROUTING_INSTRUCTION}\n\n{card}\n\nQuestion: {q_str}"
 

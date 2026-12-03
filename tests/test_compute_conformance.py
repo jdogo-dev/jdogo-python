@@ -53,6 +53,9 @@ class TestComputeConformance(unittest.TestCase):
                     exp_card = v["expected_card"]
                     actual_card = generate_schema_card(data)
                     self.assertEqual(actual_card, exp_card, f"[{name}] Schema card must be byte-identical")
+                elif v_type == "compute_question":
+                    from jdogo.compute import _question_for_compute
+                    self.assertEqual(_question_for_compute(v["question"]), v["expected_question"], f"[{name}] question cleanup")
                 elif v_type == "parse_answer":
                     text = v["text"]
                     exp_expr = v["expected_expression"]
@@ -66,6 +69,10 @@ class TestComputeConformance(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             cases = {c["constant"]: c["text"] for c in json.load(f)["cases"]}
         self.assertEqual(COMPUTE_ROUTING_INSTRUCTION, cases["COMPUTE_ROUTING_INSTRUCTION"])
+        from jdogo.compute import COMPUTE_INSTRUCTION
+        self.assertEqual(COMPUTE_INSTRUCTION, cases["COMPUTE_INSTRUCTION"])
+        from jdogo.context import CONTEXT_MODEL_INSTRUCTION
+        self.assertEqual(CONTEXT_MODEL_INSTRUCTION, cases["CONTEXT_MODEL_INSTRUCTION"])
 
     def test_is_need_rows(self):
         from jdogo.compute import is_need_rows

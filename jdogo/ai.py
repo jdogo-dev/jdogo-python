@@ -205,7 +205,8 @@ def format_query_prompt(
     grounded: bool = False,
     id_column: Optional[str] = None,
     ground_max_rows: int = 200,
-    plain_csv: bool = False
+    plain_csv: bool = False,
+    number_rows: bool = False
 ) -> str:
     """
     Formats a prompt pairing data with a question.
@@ -241,7 +242,7 @@ def format_query_prompt(
         from .legible import is_plain_table
         if plain_csv and is_plain_table(body):
             return "Data:\n" + body[1:] + "\n\nQuestion: " + (q_to_use if q_to_use else question)
-        return layout_counted(instruction_for(body), body, q_to_use if q_to_use else question)
+        return layout_counted(instruction_for(body), body, q_to_use if q_to_use else question, number_rows)
     return f"Data:\n{body}\n\nQuestion: {q_to_use if q_to_use else question}"
 
 

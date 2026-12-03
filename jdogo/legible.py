@@ -27,6 +27,11 @@ _ANY, _OBJ, _ARR, _CONST, _PREFIX = 0, 1, 2, 3, 5
 
 SPARSE_MIN_COLUMNS = 8
 SPARSE_MAX_FILL = 0.5
+# A prompt table also uses '@:' rows when one of its columns is missing from this share of the rows (and the
+# rows are not much longer): models count names reliably, but miscount empty cells between commas.
+PROMPT_MISSING_SHARE = 0.2
+PROMPT_HYBRID_MAX_GROWTH = 1.5
+_ISO_DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$")
 COLLAPSE_THRESHOLD = 0.5
 _COLLAPSE_SAMPLE_ROWS = 256
 _UNIFORM_SAMPLE_ROWS = 64
@@ -171,6 +176,10 @@ def _quote(s: str) -> str:
             out.append("\\r")
         elif c == "\t":
             out.append("\\t")
+        elif c == "\b":
+            out.append("\\b")
+        elif c == "\f":
+            out.append("\\f")
         elif c < " ":
             out.append("\\u%04x" % ord(c))
         else:
@@ -627,7 +636,9 @@ def _optimize_leaf(f: _Field, vals: List[Any], o: _Opts, is_first: bool) -> None
     if not all(isinstance(v, str) for v in vals):
         return
     n = len(vals)
-    is_ident = _is_identifier_column(f.name, vals, is_first) or _quoted_by_question(vals, o.question)
+    # Dates and timestamps stay whole: a model compares them with the times a question names.
+    is_ident = (_is_identifier_column(f.name, vals, is_first) or _quoted_by_question(vals, o.question)
+                or all(_ISO_DATE_TIME.match(v) for v in vals))
     pfx = "" if is_ident else _snap_prefix(vals)
     sfx = "" if is_ident else _snap_suffix(vals, _len16(pfx))
     if (pfx or sfx) and _stripping_leaves_bare_numbers(vals, pfx, sfx):
@@ -904,6 +915,19 @@ def is_wide_sparse(rows: List[Any]) -> bool:
     return present < SPARSE_MAX_FILL * len(keys) * len(rows)
 
 
+def has_missing_column(rows: List[Any]) -> bool:
+    """True for 5+ objects where some field is missing from at least PROMPT_MISSING_SHARE of the rows."""
+    if len(rows) < 5 or not all(isinstance(r, dict) for r in rows):
+        return False
+    counts: Dict[str, int] = {}
+    for r in rows:
+        for k in r:
+            counts[k] = counts.get(k, 0) + 1
+    if len(counts) < 3:
+        return False
+    return any(len(rows) - c >= PROMPT_MISSING_SHARE * len(rows) for c in counts.values())
+
+
 def encode_hybrid(rows: List[dict]) -> Optional[str]:
     """'@:' + leading columns every row has, then one row per line: those as CSV, the rest as name=value."""
     dense: Optional[List[str]] = None
@@ -963,6 +987,11 @@ def _encode(v: Any, question: Optional[str], dense_sparse: bool) -> str:
             and (res is None or (not dense_sparse and res[0] == "@" and is_wide_sparse(v)))):
         hybrid = encode_hybrid(v)
         if hybrid is not None:
+            return hybrid
+    if (not dense_sparse and res is not None and res[:1] == "@" and res[:2] != "@:" and isinstance(v, list)
+            and has_missing_column(v)):
+        hybrid = encode_hybrid(v)
+        if hybrid is not None and _len16(hybrid) <= PROMPT_HYBRID_MAX_GROWTH * _len16(res):
             return hybrid
     if res is not None:
         return res
@@ -1069,13 +1098,15 @@ def _describe(specs: List[_Spec], cells: List[str], notes: List[str]) -> bool:
             notes.append(s.name + " is a list in [ ] with one entry per ';'; each entry is "
                          + ("(" + ",".join(sub) + ") or ~" if s.wrapped else ",".join(sub)) + ".")
         elif s.prefix is not None or s.suffix is not None:
+            # Describe the column, not a task: told to "add" text, some models narrate doing it instead of answering.
             if s.prefix is not None and s.suffix is not None:
-                add = "add '" + s.prefix + "' before and '" + s.suffix + "' after each value."
+                what = "starts with '" + s.prefix + "' and ends with '" + s.suffix + "'"
             elif s.prefix is not None:
-                add = "add '" + s.prefix + "' before each value."
+                what = "starts with '" + s.prefix + "'"
             else:
-                add = "add '" + s.suffix + "' after each value."
-            notes.append("Header '" + s.raw + "' is column " + s.name + ": " + add)
+                what = "ends with '" + s.suffix + "'"
+            notes.append("In column " + s.name + " (header '" + s.raw + "'), every value " + what
+                         + "; the rows leave that part out.")
     return nested
 
 
@@ -1188,14 +1219,29 @@ def table_rows(data: str) -> int:
     return sum(1 for line in data[nl + 1:].split("\n") if line)
 
 
-def layout_counted(instruction: str, data: str, question: str) -> str:
+def layout_counted(instruction: str, data: str, question: str, number_rows: bool = False) -> str:
     """Layout AUTO uses for JDogo tables: the data label carries the row count ("Data (60 rows):").
-    On Gemini 2.5 Flash this raised exact counting answers from 20/66 to 29/66 (p = 0.004)."""
+    On Gemini 2.5 Flash this raised exact counting answers from 20/66 to 29/66 (p = 0.004).
+
+    number_rows (off by default) numbers each row of a table of NUMBER_ROWS_FROM rows or more. Benchmark run 2
+    (December 2026): small models gain on counting questions (Qwen3.8 Flash +5.6 pts, p 0.01; DeepSeek V4.1 Flash
+    +4.9 pts, p 0.004), while Luna, Haiku and Gemini 3.8 Flash are unchanged and Sonnet 5.5 is 2.8 pts lower
+    (not significant). It costs 5-10% more input tokens. For exact counts, ask() is the better tool."""
     rows = table_rows(data)
     if rows < 0:
         return layout(instruction, data, question)
+    # Tried and removed (benchmark run 2): ending the instruction with "Answer the question directly." did not stop
+    # Claude Haiku 5.5 from narrating lookups, and cost counting accuracy (289 vs 293 of 296 on four models).
     head = instruction + "\n\n" if instruction else ""
+    if number_rows and rows >= NUMBER_ROWS_FROM:
+        lines = data.split("\n")
+        data = lines[0] + "".join("\n" + str(i) + ". " + line for i, line in enumerate(lines[1:], start=1))
+        head = (instruction + " " if instruction else "") + ROW_NUMBER_NOTE + "\n\n"
     return head + "Data (" + str(rows) + (" row" if rows == 1 else " rows") + "):\n" + data + "\n\nQuestion: " + question
+
+
+NUMBER_ROWS_FROM = 20
+ROW_NUMBER_NOTE = "Rows are numbered 1., 2., ... to help counting; the numbers are not part of the data, and answers should not quote rows."
 
 
 def is_plain_table(payload: str) -> bool:
@@ -1244,10 +1290,10 @@ def is_plain_table(payload: str) -> bool:
     return True
 
 
-def format_prompt(data: Any, question: str, plain_csv: bool = False) -> str:
-    """Full prompt for one question over data, in the layout JDogo AUTO sends."""
+def format_prompt(data: Any, question: str, plain_csv: bool = False, number_rows: bool = False) -> str:
+    """Full prompt for one question over data, in the layout JDogo AUTO sends. number_rows: see layout_counted."""
     payload = encode_legible_keys(data, question)
     if plain_csv and is_plain_table(payload):
         return "Data:\n" + payload[1:] + "\n\nQuestion: " + question
-    return layout_counted(instruction_for(payload), payload, question)
+    return layout_counted(instruction_for(payload), payload, question, number_rows)
 

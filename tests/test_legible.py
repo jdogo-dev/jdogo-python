@@ -40,6 +40,11 @@ class TestLegibleEncoderParity(unittest.TestCase):
                 checked += 1
         self.assertGreaterEqual(checked, 240)
 
+    def test_compact_bytes_match_every_sdk(self):
+        # Spec 2.3: the same JSON gives the same compact bytes in Java, Python and TypeScript.
+        for vec in self.vectors:
+            self.assertEqual(vec["compact"], doc.encode(vec["data"]), vec["id"])
+
     def test_output_decodes_with_the_python_decoder(self):
         # Every Java AUTO payload (all 200+ shapes, incl. timestamps, URLs and nested lists) must decode.
         for vec in self.vectors:
@@ -58,6 +63,9 @@ class TestLegibleEncoderParity(unittest.TestCase):
         p = format_prompt(rows, "Total?")
         self.assertTrue(p.startswith("Data is a CSV table of 29 rows"))
         self.assertIn("\n\nData (29 rows):\n@tx_id,amount\nTX_1,1.5\n", p)
+        self.assertNotIn("Rows are numbered", p)    # tried and removed: no gain on new data (benchmark run 2)
+        short = format_prompt(rows[:5], "Total?")
+        self.assertIn("\n\nData (5 rows):\n@tx_id,amount\nTX_1,1.5\n", short)
         self.assertTrue(p.endswith("\n\nQuestion: Total?"))
 
 
