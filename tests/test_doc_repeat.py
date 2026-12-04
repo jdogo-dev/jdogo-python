@@ -22,6 +22,45 @@ class RepeatRuleTest(unittest.TestCase):
         self.assertEqual(enc.split("\n")[2], "^,^,^")
         self.assertEqual(doc_decode(enc), rows)
 
+    def test_single_emoji_counts_utf16_units(self):
+        # "😀" is one code point but two UTF-16 units; the rule counts UTF-16 units (spec 2.3 rule 2.5),
+        # so a repeat is written as '^', byte-identical with Java and TypeScript.
+        rows = [{"id": 1, "e": "😀"}, {"id": 2, "e": "😀"}, {"id": 3, "e": "x"}]
+        enc = doc_encode(rows)
+        self.assertEqual(enc, "@id,e\n1,😀\n2,^\n3,x")
+        self.assertEqual(doc_decode(enc), rows)
+
+
+class JavaColumnChoiceTest(unittest.TestCase):
+    """Column choices that must match the Java codec byte for byte (expected strings are Java's own output)."""
+
+    def check(self, col, expected):
+        rows = [{"c": c} for c in col]
+        enc = doc_encode(rows)
+        self.assertEqual(enc, expected)
+        self.assertEqual(doc_decode(enc), rows)
+
+    def test_astral_letter_is_not_a_prefix_letter(self):
+        # Java tests one UTF-16 unit at a time, and half of a surrogate pair is never a letter.
+        self.check(["𝐀1", "𝐀2", "𝐀3"], "@c\n𝐀1\n𝐀2\n𝐀3")
+
+    def test_prefix_letter_takes_any_decimal_digit(self):
+        # Character.isDigit accepts every Nd digit (Arabic-Indic here), so 'ab' is a prefix.
+        self.check(["ab٣", "ab٤", "ab٥"], "@c^ab\n٣\n٤\n٥")
+
+    def test_superscript_is_not_a_digit(self):
+        self.check(["xé²1", "xé²2", "xé²3"], "@c\nxé²1\nxé²2\nxé²3")
+
+    def test_no_break_space_is_not_whitespace(self):
+        # Java's Character.isWhitespace leaves out U+00A0, U+2007 and U+202F (Python's isspace() does not).
+        self.check(["é-", "é-", "é- "], '@c^é-\n""\n""\n ')
+
+    def test_whitespace_value_costs_one_token(self):
+        rows = [{"id": 0, "c": " é_"}, {"id": 1, "c": " é_"}, {"id": 2, "c": " "}, {"id": 3, "c": " "}]
+        enc = doc_encode(rows)
+        self.assertEqual(enc, '@id,c@" é_";" "\n0,0\n1,0\n2,1\n3,1')
+        self.assertEqual(doc_decode(enc), rows)
+
 
 class JsonIsJDogoTest(unittest.TestCase):
     """Minified JSON is valid JDogo: every JSON document decodes to the same value."""
