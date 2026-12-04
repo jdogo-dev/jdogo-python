@@ -11,6 +11,7 @@ import json
 import decimal
 import math
 import re
+import unicodedata
 
 ABSENT = object()
 
@@ -462,6 +463,18 @@ def _len16(s: str) -> int:
     return len(s.encode("utf-16-le")) // 2
 
 
+_JAVA_SPACE_CONTROLS = frozenset((0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x1F))
+
+def _java_space(u: int) -> bool:
+    """Java's Character.isWhitespace(char) on one UTF-16 unit: Unicode space, line and paragraph separators except
+    the no-break spaces (U+00A0, U+2007, U+202F), plus the ASCII controls above. Python's isspace() differs (U+0085,
+    the no-break spaces)."""
+    if u in _JAVA_SPACE_CONTROLS:
+        return True
+    if u in (0x00A0, 0x2007, 0x202F) or 0xD800 <= u <= 0xDFFF:
+        return False
+    return unicodedata.category(chr(u)) in ("Zs", "Zl", "Zp")
+
 def _tok_est(s: str) -> int:
     """The Java codec's calibrated token estimate: digit runs cost 1 per 3, letter runs 1 per 4, other symbols 1.
     Counted over UTF-16 code units, as Java and TypeScript count them (an emoji is two units, so two symbols)."""
@@ -486,13 +499,13 @@ def _tok_est(s: str) -> int:
             while j < n and is_letter(u[j]):
                 j += 1
             tokens += max(1, (j - i + 2) // 4)
-        elif not (0xD800 <= c <= 0xDFFF) and chr(c).isspace():
+        elif _java_space(c):
             j += 1
         else:
             j += 1
             tokens += 1
         i = j
-    return tokens
+    return max(1, tokens) if n else 0   # as Java: a non-empty value costs at least one token (a lone space too)
 
 def _tok_est_str(s: str) -> int:
     if not s:
@@ -504,6 +517,14 @@ def _raw_affix(p: str) -> str:
 
 def _digits(x: int) -> int:
     return len(str(abs(x))) + (1 if x < 0 else 0)
+
+def _bmp_letter(c: str) -> bool:
+    # Java's Character.isLetter(char) sees one UTF-16 unit: half of a surrogate pair (𝐀, 😀) is never a letter.
+    return ord(c) < 0x10000 and c.isalpha()
+
+def _bmp_decimal(c: str) -> bool:
+    # Java's Character.isDigit(char): decimal digits (Nd) only, so '٣' counts and '²' does not.
+    return ord(c) < 0x10000 and c.isdecimal()
 
 def snap_prefix(strs: List[str]) -> str:
     """The Java codec's snapPrefix: the common prefix, cut after its last separator, or after a letter that every
@@ -520,7 +541,7 @@ def snap_prefix(strs: List[str]) -> str:
     for i, c in enumerate(lcp):
         if c in BOUNDARY_SEPARATORS:
             best = i + 1
-        elif c.isalpha() and all(len(s) > i + 1 and s[i + 1].isdigit() for s in strs):
+        elif _bmp_letter(c) and all(len(s) > i + 1 and _bmp_decimal(s[i + 1]) for s in strs):
             best = i + 1
     return lcp[:best]
 
@@ -687,7 +708,7 @@ def is_repeat_shorter(v: Any) -> bool:
     """Whether the ditto mark '^' is worth writing for a repeated value. Never for booleans:
     tokenizers merge ",true" into one token while ",^," splits into two or three. Same rule in all SDKs."""
     if isinstance(v, str):
-        return len(v) > 1 or needs_quote_value(v, False, False)
+        return _len16(v) > 1 or needs_quote_value(v, False, False)   # UTF-16 units, as every SDK counts (spec 2.3 rule 2.5)
     if isinstance(v, bool):
         return False
     if isinstance(v, int):
@@ -790,11 +811,11 @@ def encode(v: Any, time_deltas: bool = False) -> str:
     best = encode_with(v, o)
     if best is not None and o.saw_nested:
         flat = encode_with(v, Opts(False, True, time_deltas))
-        if flat is not None and len(flat) < len(best):
+        if flat is not None and _len16(flat) < _len16(best):
             best = flat
-    if best is None or len(best) < 256:
+    if best is None or _len16(best) < 256:
         inline = write_inline(v, False, True)
-        if best is None or len(inline) <= len(best):
+        if best is None or _len16(inline) <= _len16(best):
             best = inline
     return best
 
