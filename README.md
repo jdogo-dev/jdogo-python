@@ -129,7 +129,7 @@ The stable core is five calls, the same in every JDogo SDK:
 | `ask(question, rows, llm=...)` | An answer computed over your rows, with the expression, the rows used and an independent check. |
 | `on_receipt(listener)` | Log or export every `optimize()` receipt. |
 
-Plus `dump` / `load` for files, and the types `OptimizeResult`, `Receipt`, `AskResult`, `JDogoError` (a `ValueError`), `DecodeError` and `LimitError`.
+Plus `dump` / `load` for files, and the types `OptimizeResult`, `Receipt`, `AskResult`, `JDogoError` (a `ValueError`), `DecodeError`, `EncodeError` and `LimitError`. `encode` takes JSON values (dicts with string keys, lists and tuples, strings, numbers, booleans, None) and raises `EncodeError` for anything else, such as a set or a date, instead of changing it.
 
 Everything else is in a module that states how stable it is:
 

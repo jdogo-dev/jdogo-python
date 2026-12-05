@@ -184,6 +184,8 @@ def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact",
     tokenizer = (_encoding_name(model_name) + " (measured)") if get_bpe_encoding(model_name) is not None \
         else "estimated (within about 15%)"
 
+    from ._value import prepare
+    data = prepare(data, 64)  # the same values as encode(): EncodeError or LimitError for anything else
     t0 = time.perf_counter()
     json_text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     json_ms = (time.perf_counter() - t0) * 1000.0
