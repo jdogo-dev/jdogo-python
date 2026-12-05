@@ -17,7 +17,8 @@ __version__ = "3.0.0.dev0"
 
 from typing import IO as _IO, Any as _Any
 
-from ._errors import JDogoError, DecodeError, LimitError
+from ._errors import JDogoError, DecodeError, EncodeError, LimitError
+from ._value import prepare as _prepare
 from ._optimizer import optimize, on_receipt, OptimizeResult, Receipt
 from ._ai import ask, AskResult
 
@@ -26,25 +27,12 @@ MAX_DEPTH = 64
 _MODES = ("compact", "readable", "typed")
 
 
-def _check_depth(obj: _Any, max_depth: int = MAX_DEPTH) -> None:
-    """Refuse values nested deeper than every JDogo decoder reads, so encode never writes
-    text that decode (or Java, or TypeScript) would reject."""
-    stack = [(obj, 1)]
-    while stack:
-        v, d = stack.pop()
-        if isinstance(v, dict):
-            children = v.values()
-        elif isinstance(v, (list, tuple)):
-            children = v
-        else:
-            continue
-        if d > max_depth:
-            raise LimitError(f"Maximum nesting depth exceeded: {d} > {max_depth}")
-        stack.extend((c, d + 1) for c in children)
-
-
 def encode(obj: _Any, *, mode: str = "compact", time_deltas: bool = False) -> str:
     """Write ``obj`` as JDogo text. Every value reads back exactly with ``decode``.
+
+    ``obj`` is a JSON value: dicts with string keys, lists (and tuples, written as lists), strings,
+    numbers, booleans and None. Anything else (a set, a date, a Decimal, bytes, a non-string key)
+    raises ``EncodeError`` instead of being turned into a string.
 
     mode: "compact" (default, the smallest text), "readable" (full keys and values, for logs) or
     "typed" (the compact text after a '!JDOGO/2 @doc' line, for readers that want a marker).
@@ -57,7 +45,7 @@ def encode(obj: _Any, *, mode: str = "compact", time_deltas: bool = False) -> st
         raise ValueError(f"unknown mode {mode!r}: use compact, readable or typed")
     if time_deltas and m != "compact":
         raise ValueError("time_deltas works with mode='compact' only")
-    _check_depth(obj)
+    obj = _prepare(obj, MAX_DEPTH)
     if m == "typed":
         from ._typed import encode as typed_encode
         return typed_encode(obj)
@@ -103,6 +91,7 @@ __all__ = [
     "AskResult",
     "JDogoError",
     "DecodeError",
+    "EncodeError",
     "LimitError",
     "MAX_DEPTH",
 ]
