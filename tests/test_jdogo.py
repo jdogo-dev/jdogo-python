@@ -82,7 +82,7 @@ class TestJDogoPython(unittest.TestCase):
         self.assertEqual(set(jdogo.__all__), {
             "encode", "decode", "optimize", "ask", "on_receipt", "dump", "load",
             "OptimizeResult", "Receipt", "AskResult", "JDogoError", "DecodeError", "EncodeError", "LimitError",
-            "MAX_DEPTH"})
+            "MAX_DEPTH", "MAX_COLLECTION", "MAX_EXPANSION", "json_default"})
 
     def test_module_surfaces(self):
         import jdogo.stream, jdogo.dataframe, jdogo.integrations, jdogo.compute, jdogo.prompt, jdogo.experimental
