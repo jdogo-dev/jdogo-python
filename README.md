@@ -22,15 +22,15 @@ No runtime dependencies. Python 3.9 and newer. **[Try it on your own data in the
 
 | | Measured |
 |---|---|
-| **Fewer tokens** | −54% prompt tokens against JSON, −31% against TOON 4.4, on 60 production payloads (o200k) |
+| **Fewer tokens** | −53% prompt tokens against JSON, −30% against TOON 4.4, on 60 production payloads (o200k) |
 | **Lossless** | 200 of 200 round trips exact, including 50-digit decimals and 200-bit integers |
-| **Same accuracy, lower cost** | Six models answered 74 questions as well from JDogo as from JSON (313 vs 309 of 444), with 42% fewer prompt tokens |
-| **Exact answers** | 150 of 150 counting questions right with `ask()`, against 74 when the model reads the rows itself |
+| **Same accuracy, lower cost** | Five current models answered 74 table questions about as well from JDogo as from JSON (364 vs 369 of 370, not a significant difference), with 40% fewer input tokens |
+| **Exact answers** | 250 of 250 counting questions right with `ask()` on five current models, against 222 when the model reads the rows itself |
 | **Safe to adopt** | Any JSON is valid JDogo, so readers accept both and you can switch one service at a time |
 
 <img src="https://jdogo.dev/assets/readme/tokens.svg" alt="Prompt tokens for 60 production payloads: JDogo 111,674, TOON 161,677, JSON 240,541" width="100%">
 
-<img src="https://jdogo.dev/assets/readme/answers.svg" alt="Counting questions answered right of 150: JDogo ask() 150, model reading JDogo 74, model reading TOON 72" width="100%">
+<img src="https://jdogo.dev/assets/readme/answers.svg" alt="Counting and totals questions answered right of 250: JDogo ask() 250, model reading JDogo 222, model reading TOON 222" width="100%">
 
 | | JSON | TOON 4.4 | **JDogo** |
 |---|:---:|:---:|:---:|
