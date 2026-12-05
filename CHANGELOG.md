@@ -4,6 +4,42 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
+## [3.0.0] - Unreleased
+
+The stable API. The package root is now the five calls every JDogo SDK shares, and everything else lives in a module that states its stability. The format does not change: spec 2.3.1, the same bytes as 2.4.
+
+- **Stable core:** `encode`, `decode`, `optimize`, `ask`, `on_receipt`, plus `dump` / `load`. `ask` and `AskResult` were missing from `__all__` in 2.x.
+- **Modules:** `jdogo.stream`, `jdogo.dataframe` and `jdogo.integrations` (stable), `jdogo.compute` and `jdogo.prompt` (beta), `jdogo.experimental` (context, providers).
+- **Types:** `Receipt` (a `TypedDict` with the receipt fields), `OptimizeResult` (was `OptimizationResult`), and the errors `JDogoError`, `DecodeError` and `LimitError`. All are `ValueError` subclasses, so `except ValueError` still catches them.
+- **No more 1.x writing:** `mode="v1"` is gone from `encode`, the prompt helpers, the adapters, the HTTP middleware and the CLI, along with `JDOGO_LLM_INSTRUCTION`. Reading 1.x text still works, as spec 2.1 rule 10.3 requires.
+- **Keyword-only options:** `encode(data, mode=..., time_deltas=...)` and `optimize(data, model_name=..., mode=...)`. `encode(..., time_deltas=True)` with another mode than `compact` now raises instead of ignoring the option.
+- **Unknown modes raise:** `wrap_tool_output`, `compress_context` and `format_query_prompt` refused nothing before and wrote the document for any mode they did not know.
+- **Packaging:** the internal modules are private (`jdogo._doc`, `jdogo._legible`, …). The `df.jdogo` pandas accessor is registered by `import jdogo.dataframe`, no longer by `import jdogo`.
+
+### Upgrading from 2.x
+
+| 2.x | 3.0 |
+|---|---|
+| `dumps(x)`, `doc_encode(x)` | `encode(x)` |
+| `loads(s)`, `doc_decode(s)`, `typed_decode(s)` | `decode(s)` |
+| `loads(s, format="doc")` | `decode(s)` (it also reads typed and 1.x text) |
+| `dumps(x, mode="readable")`, `encode_readable(x)`, `encode_legible_keys(x)` | `encode(x, mode="readable")` |
+| `typed_encode(x)`, `dumps(x, mode="typed")` | `encode(x, mode="typed")` |
+| `dumps(x, mode="v1")`, `compact_encode`, `compact_decode`, `JDOGO_LLM_INSTRUCTION` | removed (1.x); `decode` still reads 1.x text |
+| `OptimizationResult` | `OptimizeResult` |
+| `optimize_prompt(template, x)` | `optimize(x).text` in your template, with `jdogo.prompt.instruction_for(text)` when `receipt["chosen"]` is not `"json"` |
+| `calculate_savings(x)` | `optimize(x).receipt` (`candidates`, `savedTokens`, `savedPercent`) |
+| `wrap_tool_call(name, args)` | `f"tool_call:{name}\n" + encode(args)` |
+| `to_columnar_dict(s)`, `to_pandas(s)` | `jdogo.dataframe.to_dataframe(s)` |
+| `JDogoStreamReader`, `JDogoStreamWriter`, `iter_decode` | `jdogo.stream.StreamReader`, `StreamWriter`, `iter_decode` |
+| `from_dataframe`, `to_dataframe`, `dataframe_to_schema_card`, `register_pandas_accessor` | `jdogo.dataframe.from_dataframe`, `to_dataframe`, `schema_card`, `register_pandas_accessor` |
+| `JDogoDocumentCompressor`, `JDogoOutputParser`, `jdogo_tool`, `wrap_tool_function` | `jdogo.integrations.DocumentCompressor`, `OutputParser`, `jdogo_tool`, `wrap_tool_function` |
+| `JDogoFastAPIMiddleware`, `jdogo_flask_response`, `jdogo_response` | `jdogo.integrations.FastAPIMiddleware`, `flask_response`, `http_response` |
+| `run_compute`, `verify_result`, `ground`, `format_query_prompt`, `format_compute_prompt`, `parse_compute_answer`, `parse_grounded_answer`, `is_count_question`, `COMPUTE_INSTRUCTION`, … | `jdogo.compute.*` (`generate_schema_card` is `jdogo.compute.schema_card`) |
+| `estimate_tokens`, `instruction_for`, `format_prompt`, `is_plain_table`, `get_system_prompt_header`, `STANDARD_JDOGO_SYSTEM_PROMPT`, `wrap_tool_output`, `compress_context` | `jdogo.prompt.*` (`encode_legible_keys_dense` is `jdogo.prompt.encode_dense`) |
+| `jdogo.context`, `jdogo.providers` | `jdogo.experimental.context`, `jdogo.experimental.providers` |
+| `jdogo.doc`, `jdogo.legible`, `jdogo.typed`, `jdogo.compact`, `cli_main` | private |
+
 ## [2.4.0] - 2026-12-03
 
 Implements spec 2.3.0. Every change below comes from the December 2026 model benchmark: 5 current models answered 1,009 questions each, and a held-out set checked the results on data no prompt was tuned on.

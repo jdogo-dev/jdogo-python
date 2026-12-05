@@ -2,7 +2,7 @@ import json
 import math
 import os
 import unittest
-from jdogo.compute import run_compute, generate_schema_card, parse_compute_answer
+from jdogo._compute import run_compute, generate_schema_card, parse_compute_answer
 
 class TestComputeConformance(unittest.TestCase):
 
@@ -45,7 +45,7 @@ class TestComputeConformance(unittest.TestCase):
                         if exp.get("error_contains"):
                             self.assertIn(exp["error_contains"].lower(), res["error"].lower(), f"[{name}] error message mismatch")
                 elif v_type == "check":
-                    from jdogo.compute import verify_result
+                    from jdogo._compute import verify_result
                     status = verify_result(v["expression"], v["data"], v["value"])
                     self.assertTrue(status.startswith(v["expected"]["check_status"]), f"[{name}] check gave {status!r}")
                 elif v_type == "schema_card":
@@ -54,7 +54,7 @@ class TestComputeConformance(unittest.TestCase):
                     actual_card = generate_schema_card(data)
                     self.assertEqual(actual_card, exp_card, f"[{name}] Schema card must be byte-identical")
                 elif v_type == "compute_question":
-                    from jdogo.compute import _question_for_compute
+                    from jdogo._compute import _question_for_compute
                     self.assertEqual(_question_for_compute(v["question"]), v["expected_question"], f"[{name}] question cleanup")
                 elif v_type == "parse_answer":
                     text = v["text"]
@@ -64,18 +64,18 @@ class TestComputeConformance(unittest.TestCase):
 
     def test_instruction_matches_spec_fixture(self):
         """The routing instruction is byte-identical in every SDK: each checks its own constant against the spec."""
-        from jdogo.compute import COMPUTE_ROUTING_INSTRUCTION
+        from jdogo._compute import COMPUTE_ROUTING_INSTRUCTION
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "spec", "fixtures", "instruction_vectors.json")
         with open(path, encoding="utf-8") as f:
             cases = {c["constant"]: c["text"] for c in json.load(f)["cases"]}
         self.assertEqual(COMPUTE_ROUTING_INSTRUCTION, cases["COMPUTE_ROUTING_INSTRUCTION"])
-        from jdogo.compute import COMPUTE_INSTRUCTION
+        from jdogo._compute import COMPUTE_INSTRUCTION
         self.assertEqual(COMPUTE_INSTRUCTION, cases["COMPUTE_INSTRUCTION"])
-        from jdogo.context import CONTEXT_MODEL_INSTRUCTION
+        from jdogo.experimental.context import CONTEXT_MODEL_INSTRUCTION
         self.assertEqual(CONTEXT_MODEL_INSTRUCTION, cases["CONTEXT_MODEL_INSTRUCTION"])
 
     def test_is_need_rows(self):
-        from jdogo.compute import is_need_rows
+        from jdogo._compute import is_need_rows
         self.assertTrue(is_need_rows("NEED_ROWS"))
         self.assertTrue(is_need_rows("NEED_ROWS."))
         self.assertTrue(is_need_rows("`NEED_ROWS`"))

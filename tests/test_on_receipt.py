@@ -47,7 +47,7 @@ class OnReceiptTest(unittest.TestCase):
                 text, receipt = jdogo.optimize(ROWS)
         finally:
             stop()
-        self.assertEqual(jdogo.loads(text), ROWS)
+        self.assertEqual(jdogo.decode(text), ROWS)
         self.assertTrue(any("metrics backend down" in str(x.message) for x in w))
 
     def test_needs_a_callable(self):

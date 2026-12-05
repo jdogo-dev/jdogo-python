@@ -3,7 +3,7 @@ import json
 import os
 import unittest
 
-from jdogo import doc
+from jdogo import _doc as doc
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))  # repository root
 V = json.load(open(os.path.join(ROOT, "spec", "fixtures", "number_vectors.json"), encoding="utf-8"))

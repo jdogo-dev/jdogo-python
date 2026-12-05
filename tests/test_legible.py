@@ -2,8 +2,8 @@ import json
 import os
 import unittest
 
-from jdogo import doc
-from jdogo.legible import encode_legible_keys, encode_legible_keys_dense, format_prompt, instruction_for, is_wide_sparse
+from jdogo import _doc as doc
+from jdogo._legible import encode_legible_keys, encode_legible_keys_dense, format_prompt, instruction_for, is_wide_sparse
 
 VECTORS = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "conformance_encode_vectors.json")
 

@@ -8,8 +8,8 @@ None) as Jackson parses it; this is checked against conformance_encode_vectors.j
 Java 17's Double.toString is not always the shortest representation, so exotic doubles (e.g.
 values near the limits of double precision) may print differently; the decoded value is the same.
 
-    >>> from jdogo.legible import encode_legible_keys, instruction_for, format_prompt
-    >>> payload = encode_legible_keys(rows, question)
+    >>> from jdogo.prompt import instruction_for, format_prompt
+    >>> payload = jdogo.encode(rows, mode="readable")
     >>> prompt = format_prompt(rows, question)   # instruction + Data + Question layout
 """
 
