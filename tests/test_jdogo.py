@@ -81,7 +81,8 @@ class TestJDogoPython(unittest.TestCase):
         self.assertEqual(set(jdogo.__all__), public - modules)
         self.assertEqual(set(jdogo.__all__), {
             "encode", "decode", "optimize", "ask", "on_receipt", "dump", "load",
-            "OptimizeResult", "Receipt", "AskResult", "JDogoError", "DecodeError", "LimitError", "MAX_DEPTH"})
+            "OptimizeResult", "Receipt", "AskResult", "JDogoError", "DecodeError", "EncodeError", "LimitError",
+            "MAX_DEPTH"})
 
     def test_module_surfaces(self):
         import jdogo.stream, jdogo.dataframe, jdogo.integrations, jdogo.compute, jdogo.prompt, jdogo.experimental
@@ -201,3 +202,32 @@ class TestJDogoPython(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestEncodeTakesJsonValues(unittest.TestCase):
+    """3.0: encode() and optimize() take the JSON data model and refuse anything they would have to change."""
+
+    def test_refused(self):
+        import datetime, decimal
+        for value in [{1, 2}, frozenset([1]), datetime.date(2026, 1, 2), datetime.datetime(2026, 1, 2),
+                      decimal.Decimal("1.10"), b"ab", bytearray(b"x"), 1j, object(), {1: "a"}, {None: 1}, {(1,): 2}]:
+            with self.subTest(value=repr(value)):
+                with self.assertRaises(jdogo.EncodeError):
+                    jdogo.encode(value)
+                with self.assertRaises(jdogo.EncodeError):
+                    jdogo.optimize(value)
+
+    def test_error_says_where(self):
+        with self.assertRaises(jdogo.EncodeError) as ctx:
+            jdogo.encode([{"a": [1, {"b": {1}}]}])
+        self.assertIn("set at $[0]['a'][1]['b']", str(ctx.exception))
+        self.assertIsInstance(ctx.exception, ValueError)  # every JDogo error is a ValueError
+
+    def test_tuples_are_lists(self):
+        self.assertEqual(jdogo.encode((1, 2)), jdogo.encode([1, 2]))
+        self.assertEqual(jdogo.decode(jdogo.encode({"t": (1, (2, 3))})), {"t": [1, [2, 3]]})
+
+    def test_json_values_unchanged(self):
+        value = {"s": "x", "i": 2 ** 70, "f": 1.5, "b": True, "n": None, "l": [1, {"k": []}]}
+        self.assertEqual(jdogo.decode(jdogo.encode(value)), value)
+        self.assertEqual(jdogo.encode(float("nan")), "null")  # as JSON.stringify writes it

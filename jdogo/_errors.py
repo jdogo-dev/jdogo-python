@@ -11,3 +11,9 @@ class DecodeError(JDogoError):
 
 class LimitError(JDogoError):
     """A safety limit was reached: nesting depth, collection size or payload size."""
+
+
+class EncodeError(JDogoError):
+    """The value holds something JSON has no form for (a set, a date, a Decimal, bytes, a non-string key,
+    any other object), so it cannot be written without changing it. Convert it first, for example a date
+    to an ISO string."""
