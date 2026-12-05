@@ -17,7 +17,7 @@ class TestOptimizerReceipt(unittest.TestCase):
         self.assertIsInstance(res, OptimizeResult)
         text, receipt = res
         self.assertEqual(set(receipt), {"chosen", "reason", "tokenizer", "candidates", "instructionTokens",
-                                        "savedTokens", "savedPercent", "fallback", "encodeMs"})
+                                        "savedTokens", "savedPercent", "fallback", "encodeMs", "rejected"})
         self.assertEqual(receipt["chosen"], "jdogo")
         self.assertEqual(receipt["reason"], "fewest tokens")
         self.assertEqual([c["format"] for c in receipt["candidates"]], ["jdogo", "json"])
@@ -91,3 +91,49 @@ class TestOptimizerReceipt(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReceiptRejectedAndBudget(unittest.TestCase):
+    """3.0: the receipt says which formats were not offered and why, and reports a token budget, as Java does."""
+
+    ROWS = [{"id": i, "city": "Berlin"} for i in range(30)]
+
+    def test_rejected_is_always_present(self):
+        r = optimize(self.ROWS).receipt
+        self.assertEqual(r["rejected"], [])
+        self.assertNotIn("budgetTokens", r)
+        self.assertNotIn("overBudget", r)
+
+    def test_encode_error_is_rejected(self):
+        import jdogo._doc as doc
+        original = doc.encode
+        def boom(*a, **k):
+            raise ValueError("boom")
+        doc.encode = boom
+        try:
+            res = optimize(self.ROWS)
+        finally:
+            doc.encode = original
+        self.assertEqual(res.receipt["rejected"], [{"format": "jdogo", "reason": "encode error"}])
+        self.assertEqual((res.receipt["chosen"], res.receipt["fallback"]), ("json", "json"))
+
+    def test_text_that_does_not_round_trip_is_rejected(self):
+        import jdogo._doc as doc
+        original = doc.encode
+        doc.encode = lambda *a, **k: "[]"
+        try:
+            res = optimize(self.ROWS)
+        finally:
+            doc.encode = original
+        self.assertEqual(res.receipt["rejected"], [{"format": "jdogo", "reason": "does not round-trip"}])
+        self.assertEqual(json.loads(res.text), self.ROWS)
+
+    def test_token_budget(self):
+        over = optimize(self.ROWS, token_budget=10).receipt
+        self.assertEqual((over["budgetTokens"], over["overBudget"]), (10, True))
+        within = optimize(self.ROWS, token_budget=100_000).receipt
+        self.assertFalse(within["overBudget"])
+        self.assertEqual(optimize(self.ROWS, token_budget=10).text, optimize(self.ROWS).text)  # the choice is the same
+        for bad in (0, -1, 2.5, True):
+            with self.assertRaises(ValueError):
+                optimize(self.ROWS, token_budget=bad)
