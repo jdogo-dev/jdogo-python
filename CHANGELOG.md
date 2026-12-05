@@ -4,6 +4,8 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
+- **Release hardening:** the publishing job runs in the `release` environment. Add required reviewers and move any publishing secrets there (see the hub's RELEASING.md), so a tag cannot publish without an approval.
+
 ## [3.0.0] - Unreleased
 
 The stable API. The package root is now the five calls every JDogo SDK shares, and everything else lives in a module that states its stability. The format does not change: spec 2.3.1, the same bytes as 2.4.
