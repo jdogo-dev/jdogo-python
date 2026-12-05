@@ -201,7 +201,9 @@ def needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
 def needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
     if not s or edge_space(s):
         return True
-    if top and s[0] == '@':
+    # At the top level, text a reader would take for something else (spec 2.3 rule 7.3): a document header,
+    # a byte-order mark (every reader drops it) or the typed marker.
+    if top and (s[0] in ('@', '\ufeff') or s.startswith('!JDOGO/')):
         return True
     for ch in s:
         if unsafe_char(ch, in_wrap):
@@ -1302,7 +1304,7 @@ def read_hybrid_scalar(c: Cursor, dense_cell: bool) -> Any:
     if ch == '"':
         return parse_quoted(c)
     if not dense_cell and ch in ('{', '['):
-        return parse_value(c, False)
+        return _parse_value(c, False)  # ends at the bracket: the space after it separates the next field (rule 7.1)
     start = c.p
     while not c.eof():
         x = c.peek()
