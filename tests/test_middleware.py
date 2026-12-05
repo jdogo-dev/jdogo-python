@@ -1,5 +1,5 @@
 import unittest
-from jdogo.middleware import (
+from jdogo._middleware import (
     is_jdogo_media_type,
     parse_jdogo_body,
     format_jdogo_body,

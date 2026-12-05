@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from jdogo import doc_decode, doc_encode  # noqa: E402
+from jdogo._doc import decode as doc_decode, encode as doc_encode  # noqa: E402
 
 
 class RepeatRuleTest(unittest.TestCase):

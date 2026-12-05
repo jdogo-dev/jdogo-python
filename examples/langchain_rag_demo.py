@@ -12,7 +12,8 @@ import sys
 import os
 import json
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from jdogo import JDogoDocumentCompressor, JDogoOutputParser, estimate_tokens
+from jdogo.integrations import DocumentCompressor as JDogoDocumentCompressor, OutputParser as JDogoOutputParser
+from jdogo.prompt import estimate_tokens
 
 class MockDocument:
     """Simulates a langchain_core.documents.Document object."""

@@ -1,6 +1,6 @@
 import unittest
 import io
-from jdogo.streaming import JDogoStreamReader, JDogoStreamWriter
+from jdogo._streaming import JDogoStreamReader, JDogoStreamWriter
 
 class TestStreaming(unittest.TestCase):
     def test_stream_write_and_read(self):
@@ -25,7 +25,7 @@ class TestStreaming(unittest.TestCase):
     def test_writer_uses_the_codec_cell_rules(self):
         # Number-like strings, "", "null", line breaks, NaN, keys with ',' and repeated booleans all
         # come back exactly; the older writer turned "007" into 7 and broke rows at line breaks.
-        from jdogo.doc import decode
+        from jdogo._doc import decode
         rows = [{"a,b": "007", "n": "", "t": True, "x": "a\nb", "k": 1.5},
                 {"a,b": "007", "n": "null", "t": True, "x": "ok", "k": 0.0},
                 {"a,b": "007", "t": True, "k": -0.0}]

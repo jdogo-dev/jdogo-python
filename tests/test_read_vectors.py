@@ -15,9 +15,9 @@ class ReadVectors(unittest.TestCase):
             with self.subTest(c["name"]):
                 if c["expected"] == "error":
                     with self.assertRaises(ValueError):
-                        jdogo.loads(c["text"])
+                        jdogo.decode(c["text"])
                 else:
-                    self.assertEqual(jdogo.loads(c["text"]), c["expected"])
+                    self.assertEqual(jdogo.decode(c["text"]), c["expected"])
 
 
 if __name__ == "__main__":

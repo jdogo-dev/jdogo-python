@@ -1,7 +1,7 @@
 import os
 import json
 import unittest
-from jdogo.doc import encode, decode
+from jdogo._doc import encode, decode
 
 class TestCrossLanguageConformance(unittest.TestCase):
     def test_conformance_vectors(self):

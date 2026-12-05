@@ -3,7 +3,7 @@
 Send an agent's or service's state once as a snapshot, then only what changed as a delta. The text is
 identical to the Java ``jdogo-context-core`` module, checked by ``context_vectors.json``::
 
-    from jdogo import context
+    from jdogo.experimental import context
 
     v1 = context.create_snapshot("acme", "session-42", {"user": "ana", "step": 1})
     delta = context.diff(v1, {"user": "ana", "step": 2, "cart": ["sku-1"]})
@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from .doc import decode as _doc_decode, write_inline as _write_inline
+from .._doc import decode as _doc_decode, write_inline as _write_inline
 
 __all__ = [
     "ContextSnapshot", "ContextDelta", "DeltaMutation", "ContextEnvelope",
