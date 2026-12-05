@@ -16,13 +16,16 @@ json_str = json.dumps(agent_tool_output, indent=2)
 print(json_str)
 print(f"JSON Length: {len(json_str)} chars\n")
 
-print("=== JDogo 2.0 Encoded Payload (Prompt Wire) ===")
-jdogo_wire = jdogo.dumps(agent_tool_output)
+print("=== JDogo Encoded Payload ===")
+jdogo_wire = jdogo.encode(agent_tool_output)
 print(jdogo_wire)
 print(f"JDogo Length: {len(jdogo_wire)} chars")
 reduction = (1 - len(jdogo_wire) / len(json_str)) * 100
 print(f"Character Overhead Reduction: {reduction:.1f}%\n")
 
-print("=== Zero-Copy Columnar Vector Extraction ===")
-col_dict = jdogo.to_columnar_dict(jdogo_wire)
-print(col_dict)
+print("=== Read It Back ===")
+print(jdogo.decode(jdogo_wire) == agent_tool_output)
+
+print("\n=== What optimize() Would Send ===")
+result = jdogo.optimize(agent_tool_output)
+print(result.receipt["chosen"], "-", result.receipt["reason"], "-", result.receipt["savedTokens"], "tokens saved")

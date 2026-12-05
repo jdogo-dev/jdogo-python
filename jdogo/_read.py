@@ -1,6 +1,6 @@
-"""One reading rule for loads(), the HTTP middleware and the CLI.
+"""One reading rule for jdogo.decode(), the HTTP middleware and the CLI.
 
-Text is read as a 2.x document (which includes any JSON). The 1.x reader is used only when the
+Text is read as a document (which includes any JSON). The 1.x reader is used only when the
 document reader fails *and* the text carries a 1.x marker, so stored 1.x data keeps loading while
 malformed input raises an error instead of turning into invented values.
 """
@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .compact import decode as _v1_decode
-from .doc import decode as _doc_decode
-from .typed import decode as _typed_decode
+from ._v1 import decode as _v1_decode
+from ._doc import decode as _doc_decode
+from ._typed import decode as _typed_decode
 
 _V1_OBJECT = re.compile(r"\{[^{}:\"]*=")  # 1.x object literal: {key=value}, never ':' between key and value
 

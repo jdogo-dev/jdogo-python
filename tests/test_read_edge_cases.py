@@ -4,7 +4,7 @@ import json
 import os
 import unittest
 
-from jdogo import loads
+from jdogo import decode as loads
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "read_edge_cases.json")
 

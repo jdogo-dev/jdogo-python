@@ -8,13 +8,13 @@ OpenAI (Chat Completions)::
     reply = client.chat.completions.create(model=..., messages=messages, tools=specs)
     msg = reply.choices[0].message
     messages.append(msg)
-    messages += jdogo.providers.run_openai_tool_calls(msg, {"search_orders": search_orders})
+    messages += jdogo.experimental.providers.run_openai_tool_calls(msg, {"search_orders": search_orders})
 
 Anthropic (Messages)::
 
     reply = client.messages.create(model=..., messages=messages, tools=specs)
     messages.append({"role": "assistant", "content": reply.content})
-    messages.append(jdogo.providers.run_anthropic_tool_uses(reply.content, {"search_orders": search_orders}))
+    messages.append(jdogo.experimental.providers.run_anthropic_tool_uses(reply.content, {"search_orders": search_orders}))
 
 Put :data:`TOOL_FORMAT_NOTE` in the system prompt once, so the model knows how to read the results.
 """
@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
-from .doc import encode as _doc_encode
+from .._doc import encode as _doc_encode
 
 __all__ = [
     "TOOL_FORMAT_NOTE", "compact_result", "openai_tool_message", "anthropic_tool_result",

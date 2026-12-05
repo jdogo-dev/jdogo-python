@@ -1,5 +1,6 @@
 import unittest
-from jdogo import doc_encode, doc_decode, iter_decode, is_plain_table, format_prompt
+from jdogo._doc import encode as doc_encode, decode as doc_decode, iter_decode
+from jdogo.prompt import is_plain_table, format_prompt
 
 class TestIterDecodeAndPlainTable(unittest.TestCase):
     def test_iter_decode_standard_table(self):

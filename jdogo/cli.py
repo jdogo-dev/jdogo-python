@@ -9,22 +9,19 @@ import argparse
 import json
 from typing import Any, List, Dict, Optional
 
-from .compact import encode as compact_encode, decode as compact_decode
-from .typed import encode as typed_encode, decode as typed_decode
-from .doc import encode as doc_encode, decode as doc_decode
-from .optimizer import estimate_tokens, calculate_savings
+from ._optimizer import estimate_tokens
 
 from . import __version__ as CLI_VERSION  # one version, in jdogo/__init__.py
 
 def loads(s: str) -> Any:
-    # Same reader as jdogo.loads: typed, 2.x documents, then the 1.x format as a fallback.
-    from . import loads as _loads
-    return _loads(s)
+    # Same reader as jdogo.decode: typed text, documents, then the 1.x format as a fallback.
+    from . import decode as _decode
+    return _decode(s)
 
 
 def _encode(data: Any, mode: str) -> str:
-    from . import dumps as _dumps
-    return _dumps(data, mode="compact" if mode == "doc" else mode)
+    from . import encode as _encode_text
+    return _encode_text(data, mode="compact" if mode == "doc" else mode)
 
 def _read_input(path: Optional[str]) -> str:
     if not path or path == "-":
@@ -187,7 +184,7 @@ def cmd_gbnf(args):
     else:
         cols = list(data[0].keys())
 
-    # 2.x document rows: cells separated by ",", text that needs it in JSON-style quotes
+    # document rows: cells separated by ",", text that needs it in JSON-style quotes
     header = ",".join(json.dumps(c)[1:-1] for c in cols)
     grammar = f"""# JDogo GBNF Grammar (Schema: {", ".join(cols)})
 root ::= header "\\n" rows "\\n"?
@@ -210,7 +207,7 @@ def cmd_schemacard(args):
             data = loads(raw)
         except Exception:
             data = raw
-    from .compute import generate_schema_card
+    from ._compute import generate_schema_card
     card = generate_schema_card(data)
     _write_output(card, args.output)
     return 0
@@ -224,7 +221,7 @@ def cmd_eval(args):
             data = loads(raw)
         except Exception:
             data = raw
-    from .compute import run_compute
+    from ._compute import run_compute
     res = run_compute(args.expression, data)
     if res.get("ok"):
         _write_output(str(res.get("value")), args.output)
@@ -246,8 +243,8 @@ def build_parser():
     p_comp = subparsers.add_parser("compact", help="Encode JSON to JDogo compact string")
     p_comp.add_argument("file", nargs="?", default="-", help="Input file (defaults to stdin)")
     p_comp.add_argument("-o", "--output", default=None, help="Output file (defaults to stdout)")
-    p_comp.add_argument("-m", "--mode", default="compact", choices=["compact", "readable", "typed", "v1", "doc"],
-                        help="compact (default, 2.x document), readable, typed, or v1 (the old 1.x format)")
+    p_comp.add_argument("-m", "--mode", default="compact", choices=["compact", "readable", "typed", "doc"],
+                        help="compact (default; 'doc' is the same), readable or typed")
     p_comp.add_argument("-r", "--readable", action="store_true", help="Same as --mode readable")
     p_comp.set_defaults(func=cmd_compact)
 

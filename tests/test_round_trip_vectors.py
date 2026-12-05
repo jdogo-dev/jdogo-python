@@ -3,9 +3,9 @@ import json
 import os
 import unittest
 
-from jdogo import loads
-from jdogo.doc import encode, write_inline
-from jdogo.legible import encode_legible_keys
+from jdogo import decode as loads
+from jdogo._doc import encode, write_inline
+from jdogo._legible import encode_legible_keys
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "round_trip_vectors.json")
 WRITERS = {"compact": encode, "readable": encode_legible_keys, "value": lambda v: write_inline(v, False, True)}

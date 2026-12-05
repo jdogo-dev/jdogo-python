@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 from jdogo.cli import build_parser
-from jdogo.ai import (
+from jdogo._ai import (
     get_system_prompt_header, wrap_tool_output, compress_context,
     format_query_prompt, parse_grounded_answer
 )
@@ -24,10 +24,9 @@ class TestCliAndAi(unittest.TestCase):
         self.assertIn("@id,name", out)
         self.assertIn("1,Alice", out)
         self.assertIn("Data (2 rows):", out)
-        # The old pipe format only when asked for
-        out_v1 = wrap_tool_output(data, mode="v1")
-        self.assertIn("1|Alice", out_v1)
-        self.assertIn("2|Bob", out_v1)
+        # 3.0 writes no 1.x text
+        with self.assertRaises(ValueError):
+            wrap_tool_output(data, mode="v1")
 
         out_auto = wrap_tool_output(data, mode="auto")
         self.assertIn("@id,name", out_auto)
@@ -51,7 +50,8 @@ class TestCliAndAi(unittest.TestCase):
         ctx_doc = compress_context(docs, mode="compact")
         self.assertIn("[CONTEXT DATA]:", ctx_doc)
         self.assertIn("Doc1,Alpha", ctx_doc)
-        self.assertIn("Doc1|Alpha", compress_context(docs, mode="v1"))
+        with self.assertRaises(ValueError):
+            compress_context(docs, mode="v1")
 
         ctx_auto = compress_context(docs, mode="auto")
         self.assertIn("Data (2 rows):", ctx_auto)
@@ -122,7 +122,7 @@ class TestCliAndAi(unittest.TestCase):
         self.assertTrue(p5["consistent"])
 
         # Fix 1: Question-aware encoding byte-for-byte parity with format_prompt
-        from jdogo.legible import encode_legible_keys, format_prompt
+        from jdogo._legible import encode_legible_keys, format_prompt
         people = [
             {"id": i, "email": f"person{chr(ord('a') + i % 26)}{i}@acme.io"}
             for i in range(1, 31)

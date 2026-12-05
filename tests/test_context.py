@@ -4,8 +4,8 @@ import os
 import re
 import unittest
 
-from jdogo import context as cx
-from jdogo.doc import decode
+from jdogo.experimental import context as cx
+from jdogo._doc import decode
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))  # repository root
 VECTORS = json.load(open(os.path.join(ROOT, "spec", "fixtures", "context_vectors.json"), encoding="utf-8"))

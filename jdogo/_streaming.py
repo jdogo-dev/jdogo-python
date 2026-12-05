@@ -7,7 +7,7 @@ and streaming emission of tabular datasets row-by-row.
 
 from typing import Any, Dict, Iterator, List, Optional, TextIO
 import io
-from .doc import (decode, encode, Field, Cursor, parse_specs, parse_fields, write_key, write_inline,
+from ._doc import (decode, encode, Field, Cursor, parse_specs, parse_fields, write_key, write_inline,
                   same_value, is_repeat_shorter)
 
 _NO_VALUE = object()  # no previous value in this column yet
@@ -34,7 +34,7 @@ class JDogoStreamReader:
             if not line.startswith("@"):
                 raise ValueError(f"Invalid JDogo header: {line[:80]}")
             if line.startswith(("@=", "@{}", "@[]", "@:")):
-                raise ValueError("JDogoStreamReader reads tables ('@' headers) only; use jdogo.doc.decode for this document")
+                raise ValueError("JDogoStreamReader reads tables ('@' headers) only; use jdogo.decode for this document")
             self.header_line = line
             c = Cursor(line, self.max_depth, self.max_collection)
             c.p = 1
@@ -93,7 +93,7 @@ class JDogoStreamWriter:
             self.stream.flush()
 
     def write_row(self, row: Dict[str, Any]):
-        """Writes one row with the same cell rules as jdogo.doc.encode, so jdogo.doc.decode and every
+        """Writes one row with the same cell rules as jdogo.encode, so jdogo.decode and every
         JDogoStreamReader read it back exactly. A key that is not a column is an error, not dropped."""
         if not self.header_written:
             self.write_header(*row.keys())

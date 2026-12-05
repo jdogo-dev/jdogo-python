@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from jdogo import doc_decode, doc_encode  # noqa: E402
+from jdogo._doc import decode as doc_decode, encode as doc_encode  # noqa: E402
 
 VECTORS = os.path.join(os.path.dirname(__file__), "..", "spec", "fixtures", "conformance_encode_vectors.json")
 
@@ -44,7 +44,8 @@ class DocLosslessTest(unittest.TestCase):
                 self.assertTrue(same(vec["data"], doc_decode(vec["compact"])), vec["id"])
 
     def test_readable_mode_round_trips_and_matches_java(self):
-        from jdogo import encode_readable
+        from jdogo import encode as _encode
+        encode_readable = lambda v: _encode(v, mode="readable")
         for vec in self.vectors:
             with self.subTest(vec["id"]):
                 text = encode_readable(vec["data"])
@@ -106,14 +107,14 @@ class StreamReaderTest(unittest.TestCase):
 
     def test_matches_decode(self):
         import io
-        from jdogo.streaming import JDogoStreamReader
+        from jdogo._streaming import JDogoStreamReader
         for text in ['@" "\nA\nA0000', '@a,id=" "\n1\n2', "@v\n X\nY \n\" \"", "@a, b\n 1 , x y \n2,[ p , q ]"]:
             with self.subTest(text=text):
                 self.assertEqual(list(JDogoStreamReader(io.StringIO(text))), doc_decode(text))
 
     def test_rejects_trailing_data_and_non_tables(self):
         import io
-        from jdogo.streaming import JDogoStreamReader
+        from jdogo._streaming import JDogoStreamReader
         for text in ["@a\n1,2", "@=a\n1"]:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 list(JDogoStreamReader(io.StringIO(text)))

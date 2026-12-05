@@ -3,7 +3,7 @@ import os
 import unittest
 
 import jdogo
-from jdogo.optimizer import optimize, OptimizationResult, approx_tokens, count_tokens, get_bpe_encoding
+from jdogo._optimizer import optimize, OptimizeResult, approx_tokens, count_tokens, get_bpe_encoding
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repository root
 MEASURED = get_bpe_encoding("gpt-4o") is not None
@@ -14,7 +14,7 @@ class TestOptimizerReceipt(unittest.TestCase):
     def test_receipt_fields(self):
         data = [{"id": i, "name": f"item_{i}"} for i in range(20)]
         res = optimize(data)
-        self.assertIsInstance(res, OptimizationResult)
+        self.assertIsInstance(res, OptimizeResult)
         text, receipt = res
         self.assertEqual(set(receipt), {"chosen", "reason", "tokenizer", "candidates", "instructionTokens",
                                         "savedTokens", "savedPercent", "fallback", "encodeMs"})
@@ -25,7 +25,7 @@ class TestOptimizerReceipt(unittest.TestCase):
         self.assertEqual(receipt["savedTokens"], js - jd - receipt["instructionTokens"])
         self.assertGreater(receipt["instructionTokens"], 0)
         self.assertIsNone(receipt["fallback"])
-        self.assertEqual(jdogo.loads(text), data)
+        self.assertEqual(jdogo.decode(text), data)
 
     def test_saving_is_net_of_the_instruction(self):
         # JDogo text is smaller, but not by enough to pay for the instruction.
@@ -37,7 +37,7 @@ class TestOptimizerReceipt(unittest.TestCase):
     def test_uneven_rows_never_lose_columns(self):
         data = [{"a": 1}, {"b": 2, "c": 3}, {"a": 4, "d": [1]}] * 4
         text, r = optimize(data)
-        self.assertEqual(jdogo.loads(text), data)
+        self.assertEqual(jdogo.decode(text), data)
         self.assertNotIn("toon", [c["format"] for c in r["candidates"]])
 
     def test_one_item_is_measured_not_assumed_tiny(self):
@@ -45,7 +45,7 @@ class TestOptimizerReceipt(unittest.TestCase):
         data = [{"rows": [{"id": i, "status": "ACTIVE", "zone": "eu-west-1"} for i in range(30)]}]
         text, r = optimize(data)
         self.assertEqual(r["chosen"], "jdogo")
-        self.assertEqual(jdogo.loads(text), data)
+        self.assertEqual(jdogo.decode(text), data)
 
     def test_value_that_jdogo_cannot_represent_falls_back(self):
         with self.assertRaises(ValueError):
@@ -54,7 +54,7 @@ class TestOptimizerReceipt(unittest.TestCase):
     def test_modes(self):
         rows = [{"id": i, "city": "Berlin"} for i in range(30)]
         self.assertEqual(optimize(rows, mode="typed").receipt["candidates"][0]["format"], "jdogo-typed")
-        self.assertEqual(jdogo.loads(optimize(rows, mode="readable").text), rows)
+        self.assertEqual(jdogo.decode(optimize(rows, mode="readable").text), rows)
         with self.assertRaises(ValueError):
             optimize(rows, mode="v1")
 
@@ -69,7 +69,7 @@ class TestOptimizerReceipt(unittest.TestCase):
         if not MEASURED:
             self.skipTest("tiktoken not installed")
         rows = [{"id": 1000 + i, "name": f"Person {i}", "email": f"p{i}@example.com", "ok": i % 2 == 0} for i in range(40)]
-        for text in (json.dumps(rows, separators=(",", ":")), jdogo.dumps(rows)):
+        for text in (json.dumps(rows, separators=(",", ":")), jdogo.encode(rows)):
             real = count_tokens(text)
             self.assertLess(abs(approx_tokens(text) - real), 0.2 * real, text[:40])
 
@@ -79,7 +79,7 @@ class TestOptimizerReceipt(unittest.TestCase):
         for case in cases:
             with self.subTest(case["name"]):
                 res = optimize(case["data"])
-                self.assertEqual(jdogo.loads(res.text), case["data"])
+                self.assertEqual(jdogo.decode(res.text), case["data"])
                 if MEASURED or not case["near_line"]:
                     self.assertEqual(res.receipt["chosen"], case["expected_chosen"])
                     self.assertEqual(res.receipt["reason"], case["expected_reason"])
