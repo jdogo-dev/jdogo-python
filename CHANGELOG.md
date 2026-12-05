@@ -4,6 +4,8 @@ All notable changes to the Python implementation. The format itself is versioned
 
 ## [Unreleased]
 
+- **Receipt, the same as Java's:** every receipt has `rejected`, the formats that were not offered and why (`does not round-trip` or `encode error`). `optimize(data, token_budget=n)` adds `budgetTokens` and `overBudget` (whether the chosen text, instruction included, fits). The cheapest lossless text is chosen either way.
+
 ## [3.0.0] - Unreleased
 
 The stable API. The package root is now the five calls every JDogo SDK shares, and everything else lives in a module that states its stability. The format does not change: spec 2.3.1, the same bytes as 2.4.
