@@ -52,6 +52,10 @@ jobs:
     name: Publish to PyPI
     needs: build
     runs-on: ubuntu-latest
+    # Publishing runs in the "release" environment: add required reviewers there to make every release wait
+    # for an approval, and keep the publishing secrets as environment secrets (GitHub needs the repository
+    # public, or a paid plan, for reviewers on private repos).
+    environment: release
     permissions:
       id-token: write   # Trusted Publishing
     steps:
