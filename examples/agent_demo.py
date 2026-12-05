@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-JDogo 2.0 AI Agent Integration Demo
+JDogo AI Agent Integration Demo
 Demonstrates how to optimize LLM Tool Calls and Multi-Turn Context Windows using JDogo.
 Works with LangChain, LlamaIndex, DSPy, OpenAI, and Anthropic tool calling.
 """
@@ -12,6 +12,7 @@ import json
 # Ensure local sdk is in python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import jdogo
+import jdogo.prompt
 
 def simulate_database_tool(query: str):
     """Simulates a database search returning 15 flight records."""
@@ -35,7 +36,7 @@ def simulate_database_tool(query: str):
 
 def main():
     print("=" * 70)
-    print("🤖 JDogo 2.0 Agent Context & Tool Call Optimization Demo")
+    print("🤖 JDogo Agent Context & Tool Call Optimization Demo")
     print("=" * 70)
 
     # 1. Execute simulated agent tool
@@ -45,10 +46,9 @@ def main():
 
     # 2. Compare JSON vs JDogo representations
     json_repr = json.dumps(raw_data, indent=2)
-    compact_repr = jdogo.dumps(raw_data, mode="compact")
-    typed_repr = jdogo.dumps(raw_data, mode="typed")
-
-    savings = jdogo.calculate_savings(raw_data)
+    compact_repr = jdogo.encode(raw_data)
+    result = jdogo.optimize(raw_data)
+    receipt = result.receipt
 
     print("\n[Step 2] Formatting Comparison:")
     print("--- Standard Minified JSON Snippet ---")
@@ -57,10 +57,10 @@ def main():
     print(compact_repr[:200] + "...\n")
 
     print("[Step 3] Token & Payload Metrics:")
-    print(f"  • JSON Tokens     : {savings['json_tokens']} tokens ({savings['json_bytes']} bytes)")
-    print(f"  • JDogo Tokens    : {savings['jdogo_tokens']} tokens ({savings['jdogo_bytes']} bytes)")
-    print(f"  • Token Savings   : {savings['token_reduction_pct']}%")
-    print(f"  • Byte Savings    : {savings['byte_reduction_pct']}%")
+    for c in receipt["candidates"]:
+        print(f"  • {c['format']:<12}: {c['tokens']} tokens")
+    print(f"  • Chosen          : {receipt['chosen']} ({receipt['reason']})")
+    print(f"  • Tokens saved    : {receipt['savedTokens']} ({receipt['savedPercent']}%), instruction included")
 
     # 3. Inject into LLM prompt
     print("\n[Step 4] Optimizing Agent System & Context Prompt:")
@@ -69,7 +69,9 @@ def main():
         "Here is the database search results:\n{{data}}\n\n"
         "Please provide your recommendation."
     )
-    optimized_prompt = jdogo.optimize_prompt(prompt_template, raw_data)
+    optimized_prompt = prompt_template.replace("{{data}}", result.text)
+    if receipt["chosen"] != "json":
+        optimized_prompt = jdogo.prompt.instruction_for(result.text) + "\n\n" + optimized_prompt
     print("Formatted LLM Prompt:")
     print("-" * 50)
     print(optimized_prompt[:400] + "\n...[truncated for display]...")
@@ -77,12 +79,12 @@ def main():
 
     # 4. Deserialization fidelity
     print("\n[Step 5] Round-Trip Deserialization Check:")
-    restored = jdogo.loads(compact_repr)
+    restored = jdogo.decode(compact_repr)
     print(f"  • Successfully decoded {len(restored)} records back into native Python dicts.")
     print(f"  • First flight record: {restored[0]['flight_no']} ({restored[0]['airline']}) - ${restored[0]['price_usd']}")
 
     print("\n" + "=" * 70)
-    print("✅ Demo completed successfully! JDogo saved ~40-50% context window cost.")
+    print(f"✅ Done. optimize() saved {receipt['savedPercent']}% of the prompt tokens for these rows.")
     print("=" * 70)
 
 if __name__ == "__main__":

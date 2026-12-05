@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace as NS
 
 import jdogo
-from jdogo import providers as pv
+from jdogo.experimental import providers as pv
 
 ROWS = [{"id": i, "sku": f"SKU-{i}", "status": "open"} for i in range(1, 6)]
 
@@ -22,7 +22,7 @@ class OpenAI(unittest.TestCase):
         out = pv.run_openai_tool_calls(msg, {"search": search})
         self.assertEqual(out[0]["role"], "tool")
         self.assertEqual(out[0]["tool_call_id"], "call_1")
-        self.assertEqual(jdogo.loads(out[0]["content"]), ROWS)
+        self.assertEqual(jdogo.decode(out[0]["content"]), ROWS)
         self.assertLess(len(out[0]["content"]), len(json.dumps(ROWS)))
 
     def test_dicts_and_errors(self):
@@ -44,7 +44,7 @@ class Anthropic(unittest.TestCase):
         ok, bad = msg["content"]
         self.assertEqual(ok["type"], "tool_result")
         self.assertEqual(ok["tool_use_id"], "toolu_1")
-        self.assertEqual(jdogo.loads(ok["content"]), ROWS)
+        self.assertEqual(jdogo.decode(ok["content"]), ROWS)
         self.assertNotIn("is_error", ok)
         self.assertTrue(bad["is_error"])
 

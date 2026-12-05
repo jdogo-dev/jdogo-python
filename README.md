@@ -7,13 +7,13 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Docs](https://img.shields.io/badge/docs-jdogo.dev-orange.svg)](https://jdogo.dev/docs/)
 
-JDogo is a compact, lossless text format for structured data, built for language models. It writes your rows as a table, each key once, so a model reads about **half the tokens of JSON**, and `loads()` gives you back **exactly** the value you sent: same types, same numbers, same keys.
+JDogo is a compact, lossless text format for structured data, built for language models. It writes your rows as a table, each key once, so a model reads about **half the tokens of JSON**, and `decode()` gives you back **exactly** the value you sent: same types, same numbers, same keys.
 
 ```python
 import jdogo
 
-text = jdogo.dumps(rows)            # send this to the model
-assert jdogo.loads(text) == rows    # every value back, exactly
+text = jdogo.encode(rows)            # send this to the model
+assert jdogo.decode(text) == rows    # every value back, exactly
 ```
 
 No runtime dependencies. Python 3.9 and newer. **[Try it on your own data in the playground →](https://jdogo.dev/playground)**
@@ -75,9 +75,9 @@ import jdogo
 orders = [{"id": 1001 + i, "customer": f"Customer {i % 3}",
            "status": ["shipped", "pending"][i % 2], "total": 20 + 5 * i} for i in range(6)]
 
-text = jdogo.dumps(orders)
+text = jdogo.encode(orders)
 print(text)
-assert jdogo.loads(text) == orders
+assert jdogo.decode(text) == orders
 ```
 
 ```text
@@ -117,18 +117,34 @@ res.check       # "passed": a second, independent evaluator agrees
 
 `call_model` is any function that takes a prompt and returns the model's text: OpenAI, Anthropic, a local model.
 
-## What's included
+## The API
 
-| Area | API |
+The stable core is five calls, the same in every JDogo SDK:
+
+| Call | Does |
 |---|---|
-| Encode and decode | `dumps`, `loads`, `iter_decode` |
-| Prompts | `optimize`, `on_receipt` (log or export every receipt), `format_query_prompt`, `instruction_for` |
-| Grounded answers | `ask` (group-by, top N, rank, percent and median with `allow_group_by=True`) |
-| Agents | `@jdogo_tool`, `jdogo.providers` (OpenAI and Anthropic tool calls) |
-| Web | `JDogoFastAPIMiddleware`, `jdogo_flask_response` (`Accept: application/jdogo`) |
-| Data | `from_dataframe`, `to_dataframe`, the `df.jdogo` accessor |
-| Streaming | `JDogoStreamReader`, `JDogoStreamWriter` |
-| Context sync (experimental) | `jdogo.context`: versioned snapshots, deltas, HMAC-signed envelopes |
+| `encode(data, mode="compact")` | Data to JDogo text. `mode="readable"` keeps full keys and values for logs; `"typed"` adds a marker line. |
+| `decode(text)` | JDogo text, or any JSON, back to data. Invalid text raises `jdogo.DecodeError`. |
+| `optimize(data)` | The cheaper of JDogo and JSON for a prompt, with a `Receipt`. |
+| `ask(question, rows, llm=...)` | An answer computed over your rows, with the expression, the rows used and an independent check. |
+| `on_receipt(listener)` | Log or export every `optimize()` receipt. |
+
+Plus `dump` / `load` for files, and the types `OptimizeResult`, `Receipt`, `AskResult`, `JDogoError` (a `ValueError`), `DecodeError` and `LimitError`.
+
+Everything else is in a module that states how stable it is:
+
+| Module | Contents | Stability |
+|---|---|---|
+| `jdogo.stream` | `StreamReader`, `StreamWriter`, `iter_decode` for large tables | Stable |
+| `jdogo.dataframe` | `from_dataframe`, `to_dataframe`, `schema_card`, the `df.jdogo` accessor | Stable |
+| `jdogo.integrations` | `DocumentCompressor`, `OutputParser`, `@jdogo_tool`, `FastAPIMiddleware`, `flask_response` | Stable |
+| `jdogo.compute` | The parts behind `ask()`: prompts, `run_compute`, `verify_result` | Beta |
+| `jdogo.prompt` | `instruction_for`, `format_prompt`, `estimate_tokens`, tool-output and context wrappers | Beta |
+| `jdogo.experimental` | `context` (snapshots, deltas, signed envelopes), `providers` (OpenAI and Anthropic tool calls) | Experimental |
+
+Stable: no breaking change before the next major version. Beta: may change in a minor release, always listed in the changelog. Experimental: may change or go in any release.
+
+Upgrading from 2.x: see the [changelog](CHANGELOG.md#300---unreleased) for every renamed or moved name.
 
 ### Command line
 
@@ -141,7 +157,7 @@ jdogo --help                 # also: schemacard, eval, diff, gbnf
 
 ## One format, three languages
 
-This package implements **JDogo spec 2.2**. It writes the same bytes as the Java and TypeScript implementations, which is checked on every change by shared conformance fixtures and cross-language fuzzing.
+This package implements **JDogo spec 2.3.1**. It writes the same bytes as the Java and TypeScript implementations, which is checked on every change by shared conformance fixtures and cross-language fuzzing.
 
 | Language | Package |
 |---|---|

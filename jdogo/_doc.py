@@ -12,6 +12,7 @@ import decimal
 import math
 import re
 import unicodedata
+from ._errors import DecodeError, LimitError
 
 ABSENT = object()
 
@@ -424,7 +425,7 @@ def collapse_guard(fields: List[Field], keys: List[str], maps: List[Dict[str, An
     """Java's applyCollapseGuard: a hoisted prefix or suffix must not leave a column printing the same cells as
     another column in half the rows or more (user_77 -> 77 next to id 77); models misread such columns.
     Tries prefix and suffix, then suffix only, then prefix only, else writes the values plainly."""
-    from .legible import _scalar_text, _strip_affix16  # same text rules as the prompt encoder
+    from ._legible import _scalar_text, _strip_affix16  # same text rules as the prompt encoder
     n_rows = min(len(maps), _COLLAPSE_SAMPLE_ROWS)
     if n_rows < 2 or len(fields) < 2:
         return
@@ -845,12 +846,12 @@ class Cursor:
         self.p += 1
 
     def err(self, msg: str) -> ValueError:
-        return ValueError(f"Invalid JDogo document at offset {self.p}: {msg}")
+        return DecodeError(f"Invalid JDogo document at offset {self.p}: {msg}")
 
     def enter(self) -> None:
         self.depth += 1
         if self.depth > self.max_depth:
-            raise ValueError(f"Maximum deserialization depth exceeded: {self.depth} > {self.max_depth}")
+            raise LimitError(f"Maximum deserialization depth exceeded: {self.depth} > {self.max_depth}")
 
     def leave(self) -> None:
         self.depth -= 1
@@ -944,7 +945,7 @@ def _parse_value(c: Cursor, in_wrap: bool) -> Any:
             skip_ws(c, True)
         while c.p < n and s[c.p] != ']':
             if len(lst) >= c.max_collection:
-                raise ValueError("Maximum collection size exceeded")
+                raise LimitError("Maximum collection size exceeded")
             v = _parse_value(c, in_wrap)  # whitespace before it is already skipped
             if v is ABSENT:
                 raise c.err("empty array element")  # as Java: never invent a null
@@ -1188,7 +1189,7 @@ def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started
                 else:
                     while True:
                         if len(lst) >= c.max_collection:
-                            raise ValueError("Maximum collection size exceeded")
+                            raise LimitError("Maximum collection size exceeded")
                         if f.wrapped:
                             if not c.eof() and c.peek() == '~':
                                 c.p += 1
@@ -1342,7 +1343,7 @@ def decode_hybrid(c: Cursor) -> List[Dict[str, Any]]:
     while not c.eof():
         c.expect('\n')
         if len(rows) >= c.max_collection:
-            raise ValueError("Maximum collection size exceeded")
+            raise LimitError("Maximum collection size exceeded")
         row: Dict[str, Any] = {}
         for i, name in enumerate(dense):
             if i > 0:
@@ -1371,7 +1372,7 @@ def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any
     try:
         return _decode(text, max_depth, max_collection)
     except RecursionError:
-        raise ValueError("Invalid JDogo document: nesting is too deep for this Python stack") from None
+        raise DecodeError("Invalid JDogo document: nesting is too deep for this Python stack") from None
 
 
 def _decode(text: str, max_depth: int, max_collection: int) -> Any:
@@ -1401,7 +1402,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
         while not c.eof():
             c.expect('\n')
             if len(rows) >= c.max_collection:
-                raise ValueError("Maximum collection size exceeded")
+                raise LimitError("Maximum collection size exceeded")
             row = []
             while True:
                 v = parse_value(c, False)
@@ -1433,7 +1434,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
         while not c.eof():
             c.expect('\n')
             if len(rows) >= c.max_collection:
-                raise ValueError("Maximum collection size exceeded")
+                raise LimitError("Maximum collection size exceeded")
             row = {}
             parse_fields(c, fields, row, [False], False)
             rows.append(row)
@@ -1454,7 +1455,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
     while not c.eof():
         c.expect('\n')
         if len(result_map) >= c.max_collection:
-            raise ValueError("Maximum collection size exceeded")
+            raise LimitError("Maximum collection size exceeded")
         skip_ws(c)
         key = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, False)  # like Java readRaw: ':' is text
         row = {}

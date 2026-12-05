@@ -1,7 +1,7 @@
 import unittest
 from jdogo import ask, AskResult
 
-from jdogo.compute import format_routing_prompt
+from jdogo._compute import format_routing_prompt
 
 SAMPLE_DATA = [
     {"dept": "Engineering", "salary": 150000, "active": True},

@@ -32,7 +32,7 @@ jdogo = "jdogo.cli:main"
 [project.optional-dependencies]
 # Exact token counts in optimize() (o200k_base needs tiktoken 0.7+); without it counts are estimated
 tokens = ["tiktoken>=0.7.0"]
-# DataFrame helpers (to_pandas, from_dataframe, to_dataframe, the .jdogo accessor)
+# jdogo.dataframe: from_dataframe, to_dataframe, schema_card, the df.jdogo accessor
 pandas = ["pandas>=1.5"]
 all = ["tiktoken>=0.7.0", "pandas>=1.5"]
 sbom = ["cyclonedx-bom>=5.0.0"]
@@ -50,4 +50,4 @@ Specification = "https://github.com/jdogo-dev/jdogo-spec"
 version = { attr = "jdogo.__version__" }
 
 [tool.setuptools]
-packages = ["jdogo"]
+packages = ["jdogo", "jdogo.experimental"]

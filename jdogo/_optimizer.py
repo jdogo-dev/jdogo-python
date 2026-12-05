@@ -3,14 +3,13 @@ AI Prompt and Token Optimizer for JDogo Python SDK.
 Uses real tiktoken BPE token counting with compact production JSON baselines.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, TypedDict, Union
 import copy
 import warnings
 import json
 import re
 import time
-from .compact import encode as compact_encode
-from .typed import encode as typed_encode
+from ._typed import encode as typed_encode
 
 try:
     import tiktoken
@@ -18,14 +17,6 @@ try:
 except ImportError:
     tiktoken = None
     _TIKTOKEN_AVAILABLE = False
-
-# Describes the old 1.x pipe format. 2.x text is described by legible.instruction_for(text),
-# which names only the features the text uses; the helpers below use it unless mode="v1".
-JDOGO_LLM_INSTRUCTION = (
-    "You are processing data formatted using JDogo (an ultra-compact tabular data format). "
-    "Lines starting with '@' denote field column headers separated by commas. "
-    "Subsequent rows contain values separated by '|'. Null values are represented by '~' or 'null'."
-)
 
 _ENCODING_CACHE = {}
 
@@ -89,91 +80,18 @@ def estimate_tokens(text: str) -> int:
     """Backward compatibility alias for count_tokens."""
     return count_tokens(text, "gpt-4o")
 
-def calculate_savings(
-    json_data: Any,
-    mode: str = "compact",
-    model_name: str = "gpt-4o"
-) -> Dict[str, Any]:
-    """
-    Calculate size and exact token savings between production compact JSON and JDogo format.
-    Baseline is production compact JSON: json.dumps(..., separators=(',', ':')).
-    """
-    if isinstance(json_data, str):
-        try:
-            obj = json.loads(json_data)
-            json_str = json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
-        except Exception:
-            json_str = json_data
-            obj = json_data
-    else:
-        obj = json_data
-        json_str = json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
-
-    jdogo_str = _encode(obj, mode)
-
-    json_bytes = len(json_str.encode("utf-8"))
-    jdogo_bytes = len(jdogo_str.encode("utf-8"))
-    
-    json_tokens = count_tokens(json_str, model_name)
-    jdogo_tokens = count_tokens(jdogo_str, model_name)
-    
-    token_savings_pct = round(((json_tokens - jdogo_tokens) / max(1, json_tokens)) * 100, 2)
-    byte_savings_pct = round(((json_bytes - jdogo_bytes) / max(1, json_bytes)) * 100, 2)
-    
-    measurement_method = "EXACT_BPE" if _TIKTOKEN_AVAILABLE else "ESTIMATED_HEURISTIC"
-
-    return {
-        "json_bytes": json_bytes,
-        "jdogo_bytes": jdogo_bytes,
-        "json_tokens": json_tokens,
-        "jdogo_tokens": jdogo_tokens,
-        "byte_reduction_pct": byte_savings_pct,
-        "token_reduction_pct": token_savings_pct,
-        "measurement_method": measurement_method,
-        "model": model_name,
-        "jdogo_payload": jdogo_str
-    }
-
-def optimize_prompt(
-    prompt: str,
-    data: Any,
-    placeholder: str = "{{data}}",
-    include_instruction: bool = True,
-    mode: str = "compact"
-) -> str:
-    """
-    Put JDogo data into a prompt template, with the instruction a model needs to read it in front.
-
-    mode: "compact" (default, the 2.x document), "typed", or "v1" (the old pipe format and its instruction).
-    """
-    jdogo_str = _encode(data, mode)
-    formatted = prompt.replace(placeholder, jdogo_str)
-    if include_instruction:
-        from .legible import instruction_for
-        instr = JDOGO_LLM_INSTRUCTION if mode == "v1" else instruction_for(jdogo_str)
-        if instr and instr not in formatted:
-            return f"{instr}\n\n{formatted}"
-    return formatted
-
-def wrap_tool_call(tool_name: str, arguments: Any) -> str:
-    """
-    Encode tool call arguments in compact JDogo for agent frameworks (LangChain, LlamaIndex, DSPy).
-    """
-    payload = _encode(arguments, "compact")
-    return f"tool_call:{tool_name}\n{payload}"
-
-
-def _encode(data: Any, mode: str) -> str:
-    """The 2.x document for "compact", typed text for "typed", the old pipe format only for "v1"."""
-    m = mode.lower()
-    if m == "typed":
-        return typed_encode(data)
-    if m in ("v1", "legacy"):
-        return compact_encode(data)
-    if m != "compact":
-        raise ValueError(f"unknown mode {mode!r}: use compact, typed or v1")
-    from .doc import encode as doc_encode
-    return doc_encode(data)
+class Receipt(TypedDict):
+    """What optimize() reports. The same fields, names and reasons in every JDogo SDK (spec vectors
+    fixtures/optimizer_receipt_vectors.json); stable from 3.0."""
+    chosen: str                 # "jdogo", "jdogo-typed" or "json"
+    reason: str                 # one of the REASON_* texts
+    tokenizer: str              # "o200k_base (measured)" or "estimated (within about 15%)"
+    candidates: List[Dict[str, Any]]  # [{"format": ..., "tokens": ...}]
+    instructionTokens: int
+    savedTokens: int
+    savedPercent: float
+    fallback: Optional[str]     # "json" when JDogo did not round-trip, else None
+    encodeMs: float
 
 
 REASON_FEWEST = "fewest tokens"
@@ -182,11 +100,11 @@ REASON_JSON_SMALLER = "json has fewer tokens"
 REASON_NO_LOSSLESS = "no other format round-trips"
 
 
-class OptimizationResult:
+class OptimizeResult:
     """The text to send and the receipt that explains it. Unpacks as (text, receipt)."""
     __slots__ = ("text", "receipt")
 
-    def __init__(self, text: str, receipt: Dict[str, Any]):
+    def __init__(self, text: str, receipt: Receipt):
         self.text = text
         self.receipt = receipt
 
@@ -197,13 +115,13 @@ class OptimizationResult:
         return (self.text, self.receipt)[item]
 
     def __repr__(self) -> str:
-        return f"OptimizationResult(chosen={self.receipt['chosen']!r}, savedTokens={self.receipt['savedTokens']})"
+        return f"OptimizeResult(chosen={self.receipt['chosen']!r}, savedTokens={self.receipt['savedTokens']})"
 
 
-_receipt_listeners: List[Callable[[Dict[str, Any]], None]] = []
+_receipt_listeners: List[Callable[[Receipt], None]] = []
 
 
-def on_receipt(listener: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
+def on_receipt(listener: Callable[[Receipt], None]) -> Callable[[], None]:
     """Call ``listener(receipt)`` after every ``optimize()``, for logging and metrics.
 
     Returns a function that removes the listener. Each listener gets its own copy of the
@@ -230,7 +148,7 @@ def _notify(receipt: Dict[str, Any]) -> None:
             warnings.warn(f"jdogo receipt listener {listener!r} raised {exc!r}", RuntimeWarning, stacklevel=3)
 
 
-def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> OptimizationResult:
+def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact") -> OptimizeResult:
     """Return the cheaper of JDogo and JSON for sending ``data`` to a model, with a receipt.
 
     JDogo is charged its text plus the instruction a model needs to read it (``instruction_for``),
@@ -242,8 +160,8 @@ def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> Op
     The receipt has the same fields and reasons as Java's OptimizedPayload.receipt() and
     TypeScript's optimize().
     """
-    from .doc import encode as doc_encode
-    from .legible import encode_legible_keys, instruction_for
+    from ._doc import encode as doc_encode
+    from ._legible import encode_legible_keys, instruction_for
     from ._read import read
 
     m = mode.lower()
@@ -286,7 +204,7 @@ def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> Op
         reason = REASON_INSTRUCTION if jdogo_tokens < json_tokens else REASON_JSON_SMALLER
 
     saved = json_tokens - jdogo_tokens - instruction_tokens if chosen != "json" else 0
-    receipt = {
+    receipt: Receipt = {
         "chosen": chosen,
         "reason": reason,
         "tokenizer": tokenizer,
@@ -299,4 +217,4 @@ def optimize(data: Any, model_name: str = "gpt-4o", mode: str = "compact") -> Op
     }
     if _receipt_listeners:
         _notify(receipt)
-    return OptimizationResult(jdogo_text if chosen != "json" else json_text, receipt)
+    return OptimizeResult(jdogo_text if chosen != "json" else json_text, receipt)

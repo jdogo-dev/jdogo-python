@@ -1,6 +1,6 @@
 import unittest
-from jdogo.adapters import jdogo_tool, from_dataframe
-from jdogo.doc import decode
+from jdogo._adapters import jdogo_tool, from_dataframe
+from jdogo._doc import decode
 
 class MockDataFrame:
     def __init__(self, data):

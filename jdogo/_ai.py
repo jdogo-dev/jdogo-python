@@ -7,11 +7,10 @@ from typing import Any, Dict, List, Optional, Union, Tuple, Callable
 import json
 import math
 import re
-from .compact import encode as compact_encode, decode as compact_decode
-from .typed import encode as typed_encode, decode as typed_decode
-from .doc import encode as doc_encode, decode as doc_decode
-from .legible import encode_legible_keys, instruction_for, table_rows, layout_counted
-from .optimizer import estimate_tokens, calculate_savings, JDOGO_LLM_INSTRUCTION
+from ._typed import encode as typed_encode
+from ._doc import encode as doc_encode
+from ._legible import encode_legible_keys, instruction_for, table_rows, layout_counted
+from ._optimizer import estimate_tokens
 
 STANDARD_JDOGO_SYSTEM_PROMPT = """# FORMAT SPECIFICATION: JDOGO 2.1
 To maximize bandwidth and token efficiency, structured data is communicated using the JDogo serialization format.
@@ -23,6 +22,14 @@ To maximize bandwidth and token efficiency, structured data is communicated usin
 - Null values are represented as `~`.
 When responding with structured tabular datasets, emit strictly formatted JDogo without markdown fences unless specifically requested.
 """
+
+
+_PROMPT_MODES = ("auto", "legible", "compact", "doc", "typed")
+
+
+def _check_mode(mode: str) -> None:
+    if mode not in _PROMPT_MODES:
+        raise ValueError(f"unknown mode {mode!r}: use auto, legible, compact or typed")
 
 
 def get_system_prompt_header() -> str:
@@ -45,9 +52,10 @@ def wrap_tool_output(
     If `max_tokens` is specified and the encoded output exceeds the limit,
     the dataset is safely truncated with a schema summary notice.
     Modes: 'auto' (default) and 'legible' use the prompt layout measured in live model runs, with its
-    instruction when `include_instruction` is True; 'compact' writes the lossless 2.x document; 'typed'
-    adds the typed first line; 'v1' writes the old 1.x pipe format for consumers that cannot read 2.x.
+    instruction when `include_instruction` is True; 'compact' writes the lossless document; 'typed'
+    adds the typed first line.
     """
+    _check_mode(mode)
     if data is None:
         return "~"
 
@@ -71,8 +79,6 @@ def wrap_tool_output(
                 encoded = f"{head}{label}{encoded}"
         elif mode == "typed":
             encoded = typed_encode(data)
-        elif mode == "v1":
-            encoded = compact_encode(data)
         else:
             encoded = doc_encode(data)
     else:
@@ -95,8 +101,6 @@ def wrap_tool_output(
                         sub_enc = f"{head}{label}{sub_enc}"
                 elif mode == "typed":
                     sub_enc = typed_encode(truncated)
-                elif mode == "v1":
-                    sub_enc = compact_encode(truncated)
                 else:
                     sub_enc = doc_encode(truncated)
                 return f"{sub_enc}\n# [TRUNCATED: Showing {ratio} of {len(data)} records due to token limit]"
@@ -111,6 +115,7 @@ def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str 
     Utility for RAG context blocks: aggregates retrieved documents or facts into
     a single JDogo tabular context block with standard instruction header.
     """
+    _check_mode(mode)
     if not context_items:
         return ""
     
@@ -136,9 +141,6 @@ def compress_context(context_items: List[Union[Dict[str, Any], Any]], mode: str 
         return f"{head}{label}{body}"
     elif mode == "typed":
         body = typed_encode(extracted)
-    elif mode == "v1":
-        body = compact_encode(extracted)
-        return f"{JDOGO_LLM_INSTRUCTION}\n\n[CONTEXT DATA]:\n{body}"
     else:
         body = doc_encode(extracted)
 
@@ -215,14 +217,13 @@ def format_query_prompt(
     Defaults to grounded=False (opt-in).
     Passes original question when encoding legible keys to keep quoted columns intact.
     """
+    _check_mode(mode)
     # 1. Encode body (uses original question for legible key optimizations)
     if mode in ("auto", "legible"):
         body = encode_legible_keys(data, question) if isinstance(data, (list, dict)) else str(data)
     elif mode == "typed":
         body = typed_encode(data) if isinstance(data, (list, dict)) else str(data)
-    elif mode == "v1":
-        body = compact_encode(data) if isinstance(data, (list, dict)) else str(data)
-    else:  # "doc" and "compact": the lossless 2.x document
+    else:  # "doc" and "compact": the lossless document
         body = doc_encode(data) if isinstance(data, (list, dict)) else str(data)
 
     rows = table_rows(body)
@@ -239,7 +240,7 @@ def format_query_prompt(
 
     # 3. Layout prompt with byte-identical data block
     if mode in ("auto", "legible"):
-        from .legible import is_plain_table
+        from ._legible import is_plain_table
         if plain_csv and is_plain_table(body):
             return "Data:\n" + body[1:] + "\n\nQuestion: " + (q_to_use if q_to_use else question)
         return layout_counted(instruction_for(body), body, q_to_use if q_to_use else question, number_rows)
@@ -247,7 +248,7 @@ def format_query_prompt(
 
 
 
-from .compute import (
+from ._compute import (
     format_compute_prompt,
     format_routing_prompt,
     parse_compute_answer,
@@ -312,7 +313,7 @@ class AskResult:
 
 def _verify_compute_result(expr: str, data: Any, comp_val: Any) -> str:
     """The independent check reported as ``AskResult.check``; see compute.verify_result."""
-    from .compute import verify_result
+    from ._compute import verify_result
     return verify_result(expr, data, comp_val)
 
 
