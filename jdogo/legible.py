@@ -894,7 +894,9 @@ def _write_hybrid_scalar(v: Any) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, (int, float)):
-        return _num_token(v)
+        t = _num_token(v)
+        # Readable output keeps the leading zero (spec 2.1 rule 5.6); the record-line reader takes ".5" as text.
+        return "0" + t if t.startswith(".") else "-0" + t[1:] if t.startswith("-.") else t
     s = v
     bare = (s != "" and s not in ("~", "true", "false") and not _NUMBER_TOKEN.fullmatch(s)
             and s[0] not in "{[" and not any(c <= " " or c in ',="\\' for c in s))

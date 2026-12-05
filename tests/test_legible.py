@@ -52,6 +52,14 @@ class TestLegibleEncoderParity(unittest.TestCase):
             # Numbers compare by value: the key-preserving encoder writes 5.0 as 5.
             self.assertEqual(_norm(vec["data"]), _norm(doc.decode(keys)), vec["id"])
 
+    def test_record_lines_keep_the_leading_zero(self):
+        # Two rows of one constant column give record lines; ".5" there would read back as text.
+        rows = [{"A": 0.5}, {"A": 0.5}]
+        self.assertEqual("@:A\n0.5\n0.5", encode_legible_keys(rows))
+        self.assertEqual(rows, doc.decode(encode_legible_keys(rows)))
+        rows = [{"A": -0.25, "b": 1}, {"A": -0.25}]
+        self.assertEqual(rows, doc.decode(encode_legible_keys(rows)))
+
     def test_sparse_rows_use_hybrid_unless_dense(self):
         rows = [{"id": i, "type": "t%d" % (i % 3), ("f%d" % (i % 9)): i} for i in range(30)]
         self.assertTrue(is_wide_sparse(rows))
