@@ -80,9 +80,7 @@ def estimate_tokens(text: str) -> int:
     """Backward compatibility alias for count_tokens."""
     return count_tokens(text, "gpt-4o")
 
-class Receipt(TypedDict):
-    """What optimize() reports. The same fields, names and reasons in every JDogo SDK (spec vectors
-    fixtures/optimizer_receipt_vectors.json); stable from 3.0."""
+class _ReceiptFields(TypedDict):
     chosen: str                 # "jdogo", "jdogo-typed" or "json"
     reason: str                 # one of the REASON_* texts
     tokenizer: str              # "o200k_base (measured)" or "estimated (within about 15%)"
@@ -92,12 +90,23 @@ class Receipt(TypedDict):
     savedPercent: float
     fallback: Optional[str]     # "json" when JDogo did not round-trip, else None
     encodeMs: float
+    rejected: List[Dict[str, str]]  # [{"format": ..., "reason": REJECT_*}]: formats not offered, and why
+
+
+class Receipt(_ReceiptFields, total=False):
+    """What optimize() reports. The same fields, names and reasons in every JDogo SDK (spec vectors
+    fixtures/optimizer_receipt_vectors.json); stable from 3.0. ``budgetTokens`` and ``overBudget`` are
+    present only when optimize() was given a ``token_budget``."""
+    budgetTokens: int
+    overBudget: bool
 
 
 REASON_FEWEST = "fewest tokens"
 REASON_INSTRUCTION = "instruction costs more than it saves"
 REASON_JSON_SMALLER = "json has fewer tokens"
 REASON_NO_LOSSLESS = "no other format round-trips"
+REJECT_NOT_LOSSLESS = "does not round-trip"
+REJECT_ENCODE_ERROR = "encode error"
 
 
 class OptimizeResult:
@@ -148,7 +157,8 @@ def _notify(receipt: Dict[str, Any]) -> None:
             warnings.warn(f"jdogo receipt listener {listener!r} raised {exc!r}", RuntimeWarning, stacklevel=3)
 
 
-def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact") -> OptimizeResult:
+def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact",
+             token_budget: Optional[int] = None) -> OptimizeResult:
     """Return the cheaper of JDogo and JSON for sending ``data`` to a model, with a receipt.
 
     JDogo is charged its text plus the instruction a model needs to read it (``instruction_for``),
@@ -157,6 +167,8 @@ def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact") ->
     Tokens are counted with tiktoken when installed (the receipt says which encoding), else estimated.
 
     ``mode`` is the JDogo form to try: "compact" (default), "readable" or "typed".
+    ``token_budget``: report in the receipt whether the chosen text, instruction included, fits it
+    (``budgetTokens``, ``overBudget``). The cheapest lossless text is chosen either way.
     The receipt has the same fields and reasons as Java's OptimizedPayload.receipt() and
     TypeScript's optimize().
     """
@@ -177,15 +189,25 @@ def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact") ->
     json_ms = (time.perf_counter() - t0) * 1000.0
     json_tokens = count_tokens(json_text, model_name)
 
+    if token_budget is not None and (isinstance(token_budget, bool) or not isinstance(token_budget, int) or token_budget <= 0):
+        raise ValueError("token_budget must be a positive integer")
     jdogo_text, jdogo_ms = None, 0.0
+    rejected: List[Dict[str, str]] = []
     try:
         t0 = time.perf_counter()
         text = encoder(data)
         jdogo_ms = (time.perf_counter() - t0) * 1000.0
-        if read(text) == json.loads(json_text):
-            jdogo_text = text
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
-        pass
+        rejected.append({"format": name, "reason": REJECT_ENCODE_ERROR})
+    else:
+        try:
+            lossless = read(text) == json.loads(json_text)
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+            lossless = False  # text this SDK wrote but cannot read: not lossless, as in Java and TypeScript
+        if lossless:
+            jdogo_text = text
+        else:
+            rejected.append({"format": name, "reason": REJECT_NOT_LOSSLESS})
 
     candidates = []
     instruction_tokens = 0
@@ -214,7 +236,11 @@ def optimize(data: Any, *, model_name: str = "gpt-4o", mode: str = "compact") ->
         "savedPercent": round(saved * 100.0 / json_tokens, 1) if json_tokens else 0.0,
         "fallback": fallback,
         "encodeMs": round(jdogo_ms if chosen != "json" else json_ms, 2),
+        "rejected": rejected,
     }
+    if token_budget is not None:
+        receipt["budgetTokens"] = token_budget
+        receipt["overBudget"] = (jdogo_tokens + instruction_tokens if chosen != "json" else json_tokens) > token_budget
     if _receipt_listeners:
         _notify(receipt)
     return OptimizeResult(jdogo_text if chosen != "json" else json_text, receipt)
