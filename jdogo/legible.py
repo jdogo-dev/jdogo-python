@@ -236,7 +236,7 @@ def _needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
 def _needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
     if not s or _edge_space(s):
         return True
-    if top and s[0] == "@":
+    if top and (s[0] in ("@", "\ufeff") or s.startswith("!JDOGO/")):  # spec 2.3 rule 7.3
         return True
     unsafe = _UNSAFE_WRAP if in_wrap else _UNSAFE_PLAIN
     if any(ch in unsafe for ch in s):
@@ -757,7 +757,10 @@ def _write_leaf(f: _Field, v: Any, in_wrap: bool) -> str:
         end = len(s) - len(f.suffix) if f.suffix else len(s)
         if start > end or start > len(s) or end < 0:
             return _write_raw_string(s, in_wrap)
-        return _write_raw_string(s[start:end], in_wrap)
+        mid = s[start:end]
+        if mid[:1] in ("~", "^"):
+            return _quote(mid)  # a bare leading '~' or '^' reads as null or ditto (spec 2.3 rule 7.2)
+        return _write_raw_string(mid, in_wrap)
     if (f.trim_integral and isinstance(v, float) and not math.isinf(v) and not math.isnan(v)
             and v == math.floor(v) and abs(v) < 1e15 and not (v == 0 and math.copysign(1.0, v) < 0)):
         return str(int(v))
@@ -894,7 +897,9 @@ def _write_hybrid_scalar(v: Any) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, (int, float)):
-        return _num_token(v)
+        t = _num_token(v)
+        # Record lines keep a fraction's leading zero (spec 2.3 rule 7.4): every record reader takes 0.5 as a number.
+        return "0" + t if t.startswith(".") else ("-0" + t[1:] if t.startswith("-.") else t)
     s = v
     bare = (s != "" and s not in ("~", "true", "false") and not _NUMBER_TOKEN.fullmatch(s)
             and s[0] not in "{[" and not any(c <= " " or c in ',="\\' for c in s))
