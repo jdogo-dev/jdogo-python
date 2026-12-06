@@ -8,6 +8,7 @@ Matches com.jdogo.core.doc.DocCodec in Java byte-for-byte.
 
 from typing import Any, List, Dict, Optional, Tuple, Union
 import json
+from json.decoder import scanstring as _scanstring
 import decimal
 import math
 import re
@@ -40,6 +41,12 @@ class Field:
         self.time_unit = 0  # TIME: 0 = whole seconds ('+t'), 3 = milliseconds ('+t3')
         self.prev: Optional[int] = None
         self.prev_val: Any = None
+        # Copy sizes (spec 2.3.2 rule 8.1): the text as written of the constant, each dictionary entry,
+        # the prefix plus suffix, and the cell that a '^' repeats.
+        self.const_size = 0
+        self.dict_sizes: Optional[List[int]] = None
+        self.affix_size = 0
+        self.prev_size = 0
 
 class Opts:
     def __init__(self, nest: bool, opt: bool, time_deltas: bool = False):
@@ -191,13 +198,20 @@ def edge_space(s: str) -> bool:
     """Leading or trailing space or tab: readers ignore whitespace around unquoted text, as JSON does."""
     return s[0] in ' \t' or s[-1] in ' \t'
 
+# unsafe_char as one character class: control characters and , [ ] { } " \ ; (and ( ) inside a wrap, and
+# + $ ^ in a prefix or suffix). One regex search per string instead of a Python loop per character.
+_UNSAFE = {
+    (False, False): re.compile(r'[\x00-\x1f,\[\]{}"\\;]'),
+    (True, False): re.compile(r'[\x00-\x1f,\[\]{}"\\;()]'),
+    (False, True): re.compile(r'[\x00-\x1f,\[\]{}"\\;+$^]'),
+    (True, True): re.compile(r'[\x00-\x1f,\[\]{}"\\;()+$^]'),
+}
+
+
 def needs_quote_raw(s: str, in_wrap: bool, prefix: bool) -> bool:
     if not s or edge_space(s):
         return True
-    for ch in s:
-        if unsafe_char(ch, in_wrap) or (prefix and ch in '+$^'):
-            return True
-    return False
+    return _UNSAFE[(in_wrap, prefix)].search(s) is not None
 
 def needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
     if not s or edge_space(s):
@@ -206,9 +220,8 @@ def needs_quote_value(s: str, in_wrap: bool, top: bool) -> bool:
     # a byte-order mark (every reader drops it) or the typed marker.
     if top and (s[0] in ('@', '\ufeff') or s.startswith('!JDOGO/')):
         return True
-    for ch in s:
-        if unsafe_char(ch, in_wrap):
-            return True
+    if _UNSAFE[(in_wrap, False)].search(s) is not None:
+        return True
     if s in ('~', 'true', 'false', 'null', '^'):
         return True
     return looks_numeric(s)
@@ -255,6 +268,11 @@ def text_int(tok: str) -> int:
 def js_number(x: float) -> str:
     """The shortest digits of x, spelled as ECMAScript's Number.prototype.toString spells them (spec 2.3 rule 5.7):
     plain decimals from 1e-6 up to 1e21, otherwise d.ddde+N / d.ddde-N. Every SDK writes compact numbers this way."""
+    r = repr(x)
+    if 'e' not in r and 'n' not in r:
+        # repr already gives the shortest digits; without an exponent it is ECMAScript's spelling too,
+        # except that a whole number drops its '.0'.
+        return r[:-2] if r.endswith('.0') else r
     sign, digits, exp = decimal.Decimal(repr(abs(x))).normalize().as_tuple()
     ds = "".join(map(str, digits))
     k = len(ds)
@@ -478,9 +496,31 @@ def _java_space(u: int) -> bool:
         return False
     return unicodedata.category(chr(u)) in ("Zs", "Zl", "Zp")
 
+_DIGIT_RUNS = re.compile(r'[0-9]+')
+_LETTER_RUNS = re.compile(r'[A-Za-z]+')
+_ASCII_JAVA_SPACES = re.compile(r'[\t\n\x0b\x0c\r\x1c-\x1f ]')
+
+
+def _tok_est_ascii(s: str) -> int:
+    """_tok_est for ASCII text, with regexes instead of a loop per character. The same count: digit runs
+    cost 1 per 3, letter runs 1 per 4 (at least 1), Java whitespace nothing, any other character 1."""
+    tokens, covered = 0, 0
+    for run in _DIGIT_RUNS.findall(s):
+        tokens += (len(run) + 2) // 3
+        covered += len(run)
+    for run in _LETTER_RUNS.findall(s):
+        tokens += max(1, (len(run) + 2) // 4)
+        covered += len(run)
+    spaces = len(_ASCII_JAVA_SPACES.findall(s))
+    tokens += len(s) - covered - spaces
+    return max(1, tokens) if s else 0
+
+
 def _tok_est(s: str) -> int:
     """The Java codec's calibrated token estimate: digit runs cost 1 per 3, letter runs 1 per 4, other symbols 1.
     Counted over UTF-16 code units, as Java and TypeScript count them (an emoji is two units, so two symbols)."""
+    if s.isascii():
+        return _tok_est_ascii(s)
     units = s.encode("utf-16-le")
     u = [units[k] | (units[k + 1] << 8) for k in range(0, len(units), 2)]
     tokens, i, n = 0, 0, len(u)
@@ -755,6 +795,7 @@ def encode_table(prefix: str, fields: List[Field], maps: List[Dict[str, Any]], k
     for f in fields:
         f.prev = None
         f.prev_val = None
+        f.prev_size = 0
     lines = [prefix + write_header_specs(fields)]
     for i, m in enumerate(maps):
         started = [False]
@@ -824,13 +865,25 @@ def encode(v: Any, time_deltas: bool = False) -> str:
 
 # ------------------------------------------------------------------ decoder
 
+DEFAULT_MAX_EXPANSION = 50_000_000  # spec 2.3.2 rule 8.2
+
+
 class Cursor:
-    def __init__(self, s: str, max_depth: int, max_collection: int):
+    def __init__(self, s: str, max_depth: int, max_collection: int, max_expansion: int = DEFAULT_MAX_EXPANSION):
         self.s = s
         self.max_depth = max_depth
         self.max_collection = max_collection
+        self.max_expansion = max_expansion
+        self.expansion = 0
         self.p = 0
         self.depth = 0
+
+    def copy(self, size: int) -> None:
+        """Counts a copied value (spec 2.3.2 rule 8.1) and fails past the expansion limit (rule 8.2)."""
+        self.expansion += size
+        if self.expansion > self.max_expansion:
+            raise LimitError(f"Maximum expansion exceeded: more than {self.max_expansion} characters copied "
+                             "by constants, dictionaries, prefixes, suffixes and '^' cells")
 
     def eof(self) -> bool:
         return self.p >= len(self.s)
@@ -864,45 +917,43 @@ def skip_ws(c: "Cursor", newlines: bool = False) -> None:
     c.p = p
 
 
+def written_size(s: str, start: int, end: int) -> int:
+    """The length of s[start:end] without the spaces and tabs at its end (rule 8.1: text as written)."""
+    while end > start and (s[end - 1] == ' ' or s[end - 1] == '\t'):
+        end -= 1
+    return end - start
+
+
 def parse_quoted(c: Cursor) -> str:
+    """A JSON string literal at c.p, read by the json module's C scanner (raw control characters allowed,
+    as in Java). The scanner returns the decoded text and the index after the closing quote."""
     c.expect('"')
-    start = c.p - 1
-    while not c.eof():
-        ch = c.peek()
-        c.p += 1
-        if ch == '"':
-            try:
-                return json.loads(c.s[start:c.p], strict=False)  # raw control characters allowed, as in Java
-            except ValueError as e:
-                raise c.err(f"invalid quoted string: {e}") from None
-        if ch == '\\':
-            if not c.eof():
-                c.p += 1
-    raise c.err("unterminated quoted string")
+    try:
+        text, c.p = _scanstring(c.s, c.p, False)
+    except ValueError as e:
+        if c.s.find('"', c.p) < 0:
+            raise c.err("unterminated quoted string") from None
+        raise c.err(f"invalid quoted string: {e}") from None
+    return text
+
+# Bare tokens end at these characters (and at '(' or ')' inside a wrap). One regex match each, instead of a
+# Python loop per character.
+_TOKEN = re.compile(r'[^,\n\r\[\]{}:;]*')
+_TOKEN_WRAP = re.compile(r'[^,\n\r\[\]{}:;()]*')
+_VALUE_TOKEN = re.compile(r'[^,\n\r\]};]*')
+_VALUE_TOKEN_WRAP = re.compile(r'[^,\n\r\]};)]*')
+
 
 def parse_token(c: Cursor, in_wrap: bool) -> str:
     start = c.p
-    stop_chars = {',', '\n', '\r', '[', ']', '{', '}', ':', ';'}
-    if in_wrap:
-        stop_chars.add('(')
-        stop_chars.add(')')
-    while not c.eof():
-        if c.peek() in stop_chars:
-            break
-        c.p += 1
+    c.p = (_TOKEN_WRAP if in_wrap else _TOKEN).match(c.s, start).end()
     return c.s[start:c.p].rstrip(' \t')
 
 def parse_value_token(c: Cursor, in_wrap: bool) -> str:
     """A bare value runs to the next ',', ']', '}', ';' or line end (and ')' inside a wrap), as in Java:
     ':' and brackets inside it are text (timestamps, URLs, "key: value")."""
     start = c.p
-    stop_chars = {',', '\n', '\r', ']', '}', ';'}
-    if in_wrap:
-        stop_chars.add(')')
-    while not c.eof():
-        if c.peek() in stop_chars:
-            break
-        c.p += 1
+    c.p = (_VALUE_TOKEN_WRAP if in_wrap else _VALUE_TOKEN).match(c.s, start).end()
     return c.s[start:c.p].rstrip(' \t')
 
 _WS = ' \t\r\n'
@@ -1078,18 +1129,25 @@ def parse_spec(c: Cursor) -> Field:
         c.expect('}')
     elif ch == '=':
         c.p += 1
-        v = parse_value(c, False)
+        skip_ws(c)
+        start = c.p
+        v = _parse_value(c, False)
         if v is ABSENT:
             raise c.err("empty constant")
+        f.const_size = written_size(c.s, start, c.p)
+        skip_ws(c)
         f.kind = CONST
         f.const_val = v
     elif ch == '@':
         c.p += 1
         f.kind = DICT
         f.dict = []
+        f.dict_sizes = []
         while True:
             # Read like Java's readRaw: up to , ] } ; or the line end; ':' and brackets are text.
+            start = c.p
             f.dict.append(parse_quoted(c) if not c.eof() and c.peek() == '"' else parse_value_token(c, False))
+            f.dict_sizes.append(written_size(c.s, start, c.p))
             if not c.eof() and c.peek() == ';':
                 c.p += 1
                 continue
@@ -1122,13 +1180,16 @@ def parse_spec(c: Cursor) -> Field:
                 continue
             f.kind = PREFIX
             if not c.eof() and c.peek() == '"':
+                start = c.p
                 val = parse_quoted(c)
+                f.affix_size += c.p - start
             else:
                 start = c.p
                 stop = set("+,}\n\r;" + ('$' if mod == '^' else '^'))
                 while not c.eof() and c.peek() not in stop:
                     c.p += 1
                 val = c.s[start:c.p].rstrip(' \t')
+                f.affix_size += len(val)
             if mod == '^':
                 f.prefix = val
             else:
@@ -1138,8 +1199,8 @@ def parse_spec(c: Cursor) -> Field:
 def parse_fields(c: Cursor, fields: List[Field], target: Dict[str, Any], started: List[bool], in_wrap: bool) -> None:
     for f in fields:
         if f.kind == CONST:
-            cv = f.const_val
-            target[f.name] = _copy_deep(cv)
+            c.copy(f.const_size)
+            target[f.name] = _copy_deep(f.const_val)
             continue
         if f.kind == OBJ and not f.wrapped:
             # An unwrapped object writes no separator of its own: its fields are cells of this row.
@@ -1228,11 +1289,14 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         # As Java: an index outside the dictionary is an error, not a value (Python's -1 would even wrap).
         if not (idx_tok.isascii() and idx_tok.isdigit()) or int(idx_tok) >= len(f.dict or []):
             raise c.err(f"dictionary index out of range: {idx_tok!r}")
-        return f.dict[int(idx_tok)]
+        i = int(idx_tok)
+        c.copy(f.dict_sizes[i])
+        return f.dict[i]
     if f.kind == PREFIX:
         if not c.eof() and c.peek() == '~':
             c.p += 1
             return None
+        c.copy(f.affix_size)
         if f.delta:
             diff_tok = parse_token(c, in_wrap)
             diff = delta_int(diff_tok, c)
@@ -1264,10 +1328,13 @@ def parse_leaf(c: Cursor, f: Field, in_wrap: bool) -> Any:
         next_char = c.s[q] if q < len(c.s) else ''
         if q >= len(c.s) or next_char in (',', ']', '}', ';', '\n', '\r') or (in_wrap and next_char == ')'):
             c.p += 1
+            c.copy(f.prev_size)
             return f.prev_val
+    start = c.p
     v = _parse_value(c, in_wrap)  # parse_fields has skipped the spaces before the cell
     if v is not ABSENT:
         f.prev_val = v
+        f.prev_size = written_size(c.s, start, c.p)
         if c.p < len(c.s) and c.s[c.p] in ' \t':
             skip_ws(c)
     return v
@@ -1366,16 +1433,18 @@ def decode_hybrid(c: Cursor) -> List[Dict[str, Any]]:
     return rows
 
 
-def decode(text: str, max_depth: int = 64, max_collection: int = 100_000) -> Any:
-    """Decode a JDogo document. Limits match the other SDKs and the spec (depth 64, 100,000 items).
+def decode(text: str, max_depth: int = 64, max_collection: int = 100_000,
+           max_expansion: int = DEFAULT_MAX_EXPANSION) -> Any:
+    """Decode a JDogo document. Limits match the other SDKs and the spec (depth 64, 100,000 items, 50,000,000
+    characters copied by constants, dictionaries, prefixes, suffixes and '^' cells).
     Bad input always raises ValueError, even when a caller raises max_depth past Python's recursion limit."""
     try:
-        return _decode(text, max_depth, max_collection)
+        return _decode(text, max_depth, max_collection, max_expansion)
     except RecursionError:
         raise DecodeError("Invalid JDogo document: nesting is too deep for this Python stack") from None
 
 
-def _decode(text: str, max_depth: int, max_collection: int) -> Any:
+def _decode(text: str, max_depth: int, max_collection: int, max_expansion: int = DEFAULT_MAX_EXPANSION) -> Any:
     if text.startswith('\ufeff'):
         text = text[1:]  # a byte-order mark is not part of the document (RFC 8259 lets readers ignore it)
     s = text.rstrip('\r\n')
@@ -1384,7 +1453,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
     if not s:
         return None
 
-    c = Cursor(s, max_depth, max_collection)
+    c = Cursor(s, max_depth, max_collection, max_expansion)
     if not _starts_with_header(s):
         v = parse_value(c, False, True)
         if v is ABSENT:
@@ -1428,6 +1497,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
     for f in fields:
         f.prev = None
         f.prev_val = None
+        f.prev_size = 0
 
     if mode == 0:
         rows = []
@@ -1464,7 +1534,7 @@ def _decode(text: str, max_depth: int, max_collection: int) -> Any:
     return result_map
 
 
-def iter_decode(text: str, max_depth: int = 64) -> Any:
+def iter_decode(text: str, max_depth: int = 64, max_expansion: int = DEFAULT_MAX_EXPANSION) -> Any:
     """Stream rows from a JDogo document one by one without buffering the entire collection."""
     if text.startswith('\ufeff'):
         text = text[1:]  # a byte-order mark is not part of the document (RFC 8259 lets readers ignore it)
@@ -1473,7 +1543,7 @@ def iter_decode(text: str, max_depth: int = 64) -> Any:
         s = ''  # whitespace only reads as nothing, like empty text
     if not s:
         return
-    c = Cursor(s, max_depth, 100_000_000)
+    c = Cursor(s, max_depth, 100_000_000, max_expansion)
     if not _starts_with_header(s):
         v = parse_value(c, False, True)
         if v is ABSENT:
@@ -1552,11 +1622,13 @@ def iter_decode(text: str, max_depth: int = 64) -> Any:
     for f in fields:
         f.prev = None
         f.prev_val = None
+        f.prev_size = 0
 
     if mode == 0:
         while not c.eof():
             c.expect('\n')
             row_dict = {}
+            c.expansion = 0  # per row in a streaming reader (spec 2.3.2 rule 8.2)
             parse_fields(c, fields, row_dict, [False], False)
             yield row_dict
         return
@@ -1577,6 +1649,7 @@ def iter_decode(text: str, max_depth: int = 64) -> Any:
         skip_ws(c)
         key = parse_quoted(c) if c.peek() == '"' else parse_value_token(c, False)  # like Java readRaw: ':' is text
         row_dict = {}
+        c.expansion = 0
         parse_fields(c, fields, row_dict, [True], False)
         yield (key, row_dict)
 
