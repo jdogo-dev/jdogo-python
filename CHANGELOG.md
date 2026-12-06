@@ -2,7 +2,15 @@
 
 All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec).
 
-## [Unreleased]
+## [3.0.1] - 2026-12-06
+
+Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.0.
+
+- **Security: expansion limit (spec 2.3.2 section 8).** Column constants, dictionary entries, prefixes, suffixes and `^` cells let a short document stand for far more data: 0.3 MB could read as 10 GB once written out. `decode` now counts what these copy and raises `LimitError` past 50,000,000 characters (`max_expansion`). Stream readers count per row.
+- **`decode` and `load` take the limits:** `decode(text, max_depth=64, max_collection=100_000, max_expansion=50_000_000)`, so tables of more than 100,000 rows can be read by raising `max_collection`. A limit error is no longer retried as 1.x text. New constants `jdogo.MAX_COLLECTION` and `jdogo.MAX_EXPANSION`.
+- **`StreamReader` reads any number of rows by default;** before, it stopped at 100,000 with a plain `ValueError`. Lists inside a row are still held to 100,000 items, and an explicit `max_collection` still bounds the rows too, as before. `max_expansion` sets the per-row expansion limit. Its errors are now `DecodeError` and `LimitError`, and `StreamWriter`'s are `EncodeError` (all still `ValueError`s).
+- **`encode(..., default=...)`**, as in `json.dumps`, and **`jdogo.json_default`** for dataclasses, Pydantic models, `Enum`, dates and times, `Decimal` (a number when exact, otherwise its digits as a string), `UUID`, sets, bytes and paths. Without `default`, other types are still rejected.
+- **Faster:** quoted strings are read by the `json` module's C scanner (a 4 MB string decodes in 7 ms instead of 1.1 s), bare tokens and quoting checks use one regex each, ASCII token estimates and number spelling take fast paths. On the 206 shared values encode is 28% faster and decode 13%; a 50,000-row table decodes 40% faster.
 
 ## [3.0.0] - 2026-12-05
 

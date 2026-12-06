@@ -8,17 +8,28 @@ and streaming emission of tabular datasets row-by-row.
 from typing import Any, Dict, Iterator, List, Optional, TextIO
 import io
 from ._doc import (decode, encode, Field, Cursor, parse_specs, parse_fields, write_key, write_inline,
-                  same_value, is_repeat_shorter)
+                  same_value, is_repeat_shorter, DEFAULT_MAX_EXPANSION)
+from ._errors import DecodeError, EncodeError, LimitError
 
 _NO_VALUE = object()  # no previous value in this column yet
 
 class JDogoStreamReader:
-    """Incremental line-by-line reader for JDogo documents."""
+    """Reads a JDogo table row by row from a text stream, holding one row at a time.
 
-    def __init__(self, stream: TextIO, max_depth: int = 64, max_collection: int = 100_000):
+    By default it reads any number of rows (memory stays flat however long the stream is) and holds each
+    list in a row to 100,000 items. ``max_collection`` bounds both the rows and the items of one list,
+    ``max_depth`` the nesting, and ``max_expansion`` the characters one row may copy from constants,
+    dictionaries, prefixes, suffixes and ``^`` cells (spec 2.3.2 rule 8.2). Bad input raises
+    ``DecodeError``, a limit ``LimitError``.
+    """
+
+    def __init__(self, stream: TextIO, max_depth: int = 64, max_collection: Optional[int] = None,
+                 max_expansion: int = DEFAULT_MAX_EXPANSION):
         self.stream = stream
         self.max_depth = max_depth
-        self.max_collection = max_collection
+        self.max_rows = max_collection  # None: any number of rows
+        self.max_collection = 100_000 if max_collection is None else max_collection
+        self.max_expansion = max_expansion
         self.header_line: Optional[str] = None
         self.fields: Optional[List[Field]] = None
         self._parsed_header = False
@@ -32,9 +43,9 @@ class JDogoStreamReader:
             if not line.strip(" \t"):
                 continue
             if not line.startswith("@"):
-                raise ValueError(f"Invalid JDogo header: {line[:80]}")
+                raise DecodeError(f"Invalid JDogo header: {line[:80]}")
             if line.startswith(("@=", "@{}", "@[]", "@:")):
-                raise ValueError("JDogoStreamReader reads tables ('@' headers) only; use jdogo.decode for this document")
+                raise DecodeError("JDogoStreamReader reads tables ('@' headers) only; use jdogo.decode for this document")
             self.header_line = line
             c = Cursor(line, self.max_depth, self.max_collection)
             c.p = 1
@@ -44,6 +55,7 @@ class JDogoStreamReader:
             for f in self.fields:
                 f.prev = None
                 f.prev_val = None
+                f.prev_size = 0
             self._parsed_header = True
             break
 
@@ -57,9 +69,9 @@ class JDogoStreamReader:
             if not line:
                 continue  # encoders never write a blank row (they fall back to another form), so this is padding
             count += 1
-            if count > self.max_collection:
-                raise ValueError("Maximum collection size exceeded")
-            c = Cursor(line, self.max_depth, self.max_collection)
+            if self.max_rows is not None and count > self.max_rows:
+                raise LimitError(f"Maximum collection size exceeded: {self.max_rows} rows")
+            c = Cursor(line, self.max_depth, self.max_collection, self.max_expansion)
             row: Dict[str, Any] = {}
             parse_fields(c, self.fields, row, [False], False)
             if not c.eof():
@@ -81,9 +93,9 @@ class JDogoStreamWriter:
         if self.header_written:
             raise RuntimeError("Header has already been written")
         if not names:
-            raise ValueError("a table needs at least one column")
+            raise EncodeError("a table needs at least one column")
         if len(set(names)) != len(names):
-            raise ValueError("column names must be unique")
+            raise EncodeError("column names must be unique")
         self.field_names = list(names)
         self._names = set(names)
         self.prev_vals = [_NO_VALUE] * len(self.field_names)
@@ -99,7 +111,7 @@ class JDogoStreamWriter:
             self.write_header(*row.keys())
         extra = [k for k in row if k not in self._names]
         if extra:
-            raise ValueError(f"row has keys that are not columns: {extra[:5]}")
+            raise EncodeError(f"row has keys that are not columns: {extra[:5]}")
         parts = []
         for i, name in enumerate(self.field_names):
             if name not in row:
@@ -115,7 +127,7 @@ class JDogoStreamWriter:
         line = ",".join(parts)
         if not line:
             # A one-column row without its key would be a blank line, which readers skip.
-            raise ValueError("a row with none of the columns cannot be written in a one-column table")
+            raise EncodeError("a row with none of the columns cannot be written in a one-column table")
         self.stream.write("\n" + line)
         self.row_count += 1
         if self.auto_flush:

@@ -13,12 +13,12 @@ Everything else lives in modules with a stability level: ``jdogo.stream``, ``jdo
 ``jdogo.integrations`` (stable), ``jdogo.compute`` and ``jdogo.prompt`` (beta), ``jdogo.experimental``.
 """
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 
-from typing import IO as _IO, Any as _Any
+from typing import IO as _IO, Any as _Any, Callable as _Callable, Optional as _Optional
 
 from ._errors import JDogoError, DecodeError, EncodeError, LimitError
-from ._value import prepare as _prepare
+from ._value import prepare as _prepare, convert as _convert, json_default
 from ._optimizer import optimize, on_receipt, OptimizeResult, Receipt
 from ._ai import ask, AskResult
 
@@ -27,12 +27,17 @@ MAX_DEPTH = 64
 _MODES = ("compact", "readable", "typed")
 
 
-def encode(obj: _Any, *, mode: str = "compact", time_deltas: bool = False) -> str:
+def encode(obj: _Any, *, mode: str = "compact", time_deltas: bool = False,
+           default: _Optional[_Callable[[_Any], _Any]] = None) -> str:
     """Write ``obj`` as JDogo text. Every value reads back exactly with ``decode``.
 
     ``obj`` is a JSON value: dicts with string keys, lists (and tuples, written as lists), strings,
     numbers, booleans and None. Anything else (a set, a date, a Decimal, bytes, a non-string key)
     raises ``EncodeError`` instead of being turned into a string.
+
+    default: called for any other value, as in ``json.dumps``; it returns a JSON value or raises
+    TypeError. ``jdogo.json_default`` covers dataclasses, Pydantic models, Enum, dates, Decimal, UUID,
+    sets, bytes and paths: ``jdogo.encode(rows, default=jdogo.json_default)``.
 
     mode: "compact" (default, the smallest text), "readable" (full keys and values, for logs) or
     "typed" (the compact text after a '!JDOGO/2 @doc' line, for readers that want a marker).
@@ -45,7 +50,7 @@ def encode(obj: _Any, *, mode: str = "compact", time_deltas: bool = False) -> st
         raise ValueError(f"unknown mode {mode!r}: use compact, readable or typed")
     if time_deltas and m != "compact":
         raise ValueError("time_deltas works with mode='compact' only")
-    obj = _prepare(obj, MAX_DEPTH)
+    obj = _convert(obj, default, MAX_DEPTH) if default is not None else _prepare(obj, MAX_DEPTH)
     if m == "typed":
         from ._typed import encode as typed_encode
         return typed_encode(obj)
@@ -56,26 +61,38 @@ def encode(obj: _Any, *, mode: str = "compact", time_deltas: bool = False) -> st
     return doc_encode(obj, time_deltas=time_deltas)
 
 
-def decode(text: str) -> _Any:
+MAX_COLLECTION = 100_000
+MAX_EXPANSION = 50_000_000
+
+
+def decode(text: str, *, max_depth: int = MAX_DEPTH, max_collection: int = MAX_COLLECTION,
+           max_expansion: int = MAX_EXPANSION) -> _Any:
     """Read JDogo text back to Python values: compact, readable and typed text, any JSON, and text
-    written by JDogo 1.x. Anything else raises ``DecodeError``; nothing is guessed."""
+    written by JDogo 1.x. Anything else raises ``DecodeError``; nothing is guessed.
+
+    The limits guard against hostile input and raise ``LimitError``: ``max_depth`` nested lists and
+    objects, ``max_collection`` items in one list or rows in one table, and ``max_expansion`` characters
+    copied by column constants, dictionaries, prefixes, suffixes and ``^`` cells (spec 2.3.2). Raise them
+    for large trusted data."""
     from ._read import read
     try:
-        return read(text)
+        return read(text, max_depth, max_collection, max_expansion)
     except JDogoError:
         raise
     except (ValueError, IndexError, KeyError, TypeError) as exc:
         raise DecodeError(str(exc)) from exc
 
 
-def dump(obj: _Any, fp: _IO[str], *, mode: str = "compact", time_deltas: bool = False) -> None:
+def dump(obj: _Any, fp: _IO[str], *, mode: str = "compact", time_deltas: bool = False,
+         default: _Optional[_Callable[[_Any], _Any]] = None) -> None:
     """``encode`` to a text file."""
-    fp.write(encode(obj, mode=mode, time_deltas=time_deltas))
+    fp.write(encode(obj, mode=mode, time_deltas=time_deltas, default=default))
 
 
-def load(fp: _IO[str]) -> _Any:
+def load(fp: _IO[str], *, max_depth: int = MAX_DEPTH, max_collection: int = MAX_COLLECTION,
+         max_expansion: int = MAX_EXPANSION) -> _Any:
     """``decode`` from a text file."""
-    return decode(fp.read())
+    return decode(fp.read(), max_depth=max_depth, max_collection=max_collection, max_expansion=max_expansion)
 
 
 __all__ = [
@@ -94,4 +111,7 @@ __all__ = [
     "EncodeError",
     "LimitError",
     "MAX_DEPTH",
+    "MAX_COLLECTION",
+    "MAX_EXPANSION",
+    "json_default",
 ]

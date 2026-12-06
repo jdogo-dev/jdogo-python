@@ -124,12 +124,12 @@ The stable core is five calls, the same in every JDogo SDK:
 | Call | Does |
 |---|---|
 | `encode(data, mode="compact")` | Data to JDogo text. `mode="readable"` keeps full keys and values for logs; `"typed"` adds a marker line. |
-| `decode(text)` | JDogo text, or any JSON, back to data. Invalid text raises `jdogo.DecodeError`. |
+| `decode(text)` | JDogo text, or any JSON, back to data. Invalid text raises `jdogo.DecodeError`; a safety limit `jdogo.LimitError` (`max_depth=64`, `max_collection=100_000`, `max_expansion=50_000_000`, all raisable for large trusted data). |
 | `optimize(data)` | The cheaper of JDogo and JSON for a prompt, with a `Receipt`. |
 | `ask(question, rows, llm=...)` | An answer computed over your rows, with the expression, the rows used and an independent check. |
 | `on_receipt(listener)` | Log or export every `optimize()` receipt. |
 
-Plus `dump` / `load` for files, and the types `OptimizeResult`, `Receipt`, `AskResult`, `JDogoError` (a `ValueError`), `DecodeError`, `EncodeError` and `LimitError`. `encode` takes JSON values (dicts with string keys, lists and tuples, strings, numbers, booleans, None) and raises `EncodeError` for anything else, such as a set or a date, instead of changing it.
+Plus `dump` / `load` for files, and the types `OptimizeResult`, `Receipt`, `AskResult`, `JDogoError` (a `ValueError`), `DecodeError`, `EncodeError` and `LimitError`. `encode` takes JSON values (dicts with string keys, lists and tuples, strings, numbers, booleans, None) and raises `EncodeError` for anything else, such as a set or a date, instead of changing it. For application types, pass `default=` as with `json.dumps`, or the ready-made `jdogo.json_default` (dataclasses, Pydantic models, Enum, dates, Decimal, UUID, sets, bytes, paths): `jdogo.encode(rows, default=jdogo.json_default)`.
 
 Everything else is in a module that states how stable it is:
 
@@ -155,15 +155,24 @@ jdogo stats data.json        # token savings against JSON
 jdogo --help                 # also: schemacard, eval, diff, gbnf
 ```
 
-## One format, three languages
+## One format, ten languages
 
-This package implements **JDogo spec 2.3.1**. It writes the same bytes as the Java and TypeScript implementations, which is checked on every change by shared conformance fixtures and cross-language fuzzing.
+This package implements **JDogo spec 2.3.2**. It writes the same bytes as the nine other JDogo SDKs, which is checked on every change by shared conformance fixtures and cross-language fuzzing.
 
 | Language | Package |
 |---|---|
+| Java 17+ and Kotlin | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
 | Python | `pip install jdogo` |
 | TypeScript / JavaScript | `npm install jdogo` |
-| Java 17+ | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
+| Go | `go get github.com/jdogo-dev/jdogo-go/v3` ([jdogo-go](https://github.com/jdogo-dev/jdogo-go)) |
+| Dart and Flutter | `dart pub add jdogo` ([jdogo-dart](https://github.com/jdogo-dev/jdogo-dart)) |
+| Swift | Swift Package Manager ([jdogo-swift](https://github.com/jdogo-dev/jdogo-swift)) |
+| C# and .NET | `dotnet add package JDogo` ([jdogo-csharp](https://github.com/jdogo-dev/jdogo-csharp)) |
+| Rust | `cargo add jdogo` ([jdogo-rust](https://github.com/jdogo-dev/jdogo-rust)) |
+| PHP | `composer require jdogo/jdogo` ([jdogo-php](https://github.com/jdogo-dev/jdogo-php)) |
+| Ruby | `gem install jdogo` ([jdogo-ruby](https://github.com/jdogo-dev/jdogo-ruby)) |
+
+The Go, Dart, Swift, C#, Rust, PHP and Ruby SDKs are the codec, with the same `encode` and `decode`; the AI features (`ask()`, the prompt builder, the optimizer, MCP) are in Java, Python and TypeScript.
 
 ## Learn more
 
