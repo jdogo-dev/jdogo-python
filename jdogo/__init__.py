@@ -13,7 +13,7 @@ Everything else lives in modules with a stability level: ``jdogo.stream``, ``jdo
 ``jdogo.integrations`` (stable), ``jdogo.compute`` and ``jdogo.prompt`` (beta), ``jdogo.experimental``.
 """
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 
 from typing import IO as _IO, Any as _Any, Callable as _Callable, Optional as _Optional
 

@@ -2,7 +2,7 @@
 
 All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec).
 
-## [Unreleased]
+## [3.0.1] - 2026-12-06
 
 Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.0.
 
