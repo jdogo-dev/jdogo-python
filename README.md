@@ -1,209 +1,194 @@
-<p align="center"><a href="https://jdogo.dev"><img src="https://jdogo.dev/assets/readme/hero.svg" alt="The same five records cost 121 tokens as JSON, 83 as TOON and 67 as JDogo" width="100%"></a></p>
+<p align="center">
+  <a href="https://jdogo.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://jdogo.dev/assets/readme/hero-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="https://jdogo.dev/assets/readme/hero-light.svg">
+      <img alt="JDogo: 67 tokens vs TOON 83 and JSON 121 for the same five records" src="https://jdogo.dev/assets/readme/hero.svg" width="100%">
+    </picture>
+  </a>
+</p>
 
-# JDogo for Python
+<p align="center">
+  <a href="https://pypi.org/project/jdogo/"><img src="https://img.shields.io/pypi/v/jdogo.svg?style=flat-square&label=PyPI&color=2563eb" alt="PyPI"></a>
+  <a href="https://pypi.org/project/jdogo/"><img src="https://img.shields.io/pypi/pyversions/jdogo.svg?style=flat-square&color=0f172a" alt="Python versions"></a>
+  <a href="https://github.com/jdogo-dev/jdogo-spec"><img src="https://img.shields.io/badge/spec-2.3.2-0f172a?style=flat-square" alt="Spec 2.3.2"></a>
+  <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981?style=flat-square" alt="Apache-2.0"></a>
+  <a href="https://jdogo.dev/docs/sdk/python"><img src="https://img.shields.io/badge/docs-jdogo.dev-f5b700?style=flat-square" alt="Docs"></a>
+</p>
 
-[![PyPI](https://img.shields.io/pypi/v/jdogo.svg)](https://pypi.org/project/jdogo/)
-[![Python](https://img.shields.io/pypi/pyversions/jdogo.svg)](https://pypi.org/project/jdogo/)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](https://www.apache.org/licenses/LICENSE-2.0)
-[![Docs](https://img.shields.io/badge/docs-jdogo.dev-orange.svg)](https://jdogo.dev/docs/)
+<p align="center">
+  <strong>JDogo for Python</strong> — Half the LLM tokens, smaller than gzipped Avro, 100% lossless.<br>
+  Zero runtime dependencies. Python 3.9+. Byte-identical across 11 languages.
+</p>
 
-JDogo is a compact, lossless text format for structured data, built for language models. It writes your rows as a table, each key once, so a model reads about **half the tokens of JSON**, and `decode()` gives you back **exactly** the value you sent: same types, same numbers, same keys.
+<p align="center">
+  <a href="https://jdogo.dev/playground"><strong>Playground</strong></a> ·
+  <a href="https://jdogo.dev/docs/sdk/python">Python Docs</a> ·
+  <a href="https://jdogo.dev/benchmarks">Benchmarks</a> ·
+  <a href="https://jdogo.dev/docs/sdks">All 11 Languages</a>
+</p>
 
-```python
-import jdogo
+---
 
-text = jdogo.encode(rows)            # send this to the model
-assert jdogo.decode(text) == rows    # every value back, exactly
-```
+## Install & Quick Start
 
-No runtime dependencies. Python 3.9 and newer. **[Try it on your own data in the playground →](https://jdogo.dev/playground)**
-
-## Why JDogo
-
-| | Measured |
-|---|---|
-| **Fewer tokens** | −53% prompt tokens against JSON, −30% against TOON 4.4, on 60 production payloads (o200k) |
-| **Smaller on the wire** | 66% fewer bytes than minified JSON on 200 test payloads, 31% fewer after gzip and 21% smaller than Avro after gzip, with no schema to share |
-| **Lossless** | 200 of 200 round trips exact, including 50-digit decimals and 200-bit integers |
-| **Same accuracy, lower cost** | Five current models answered 74 table questions about as well from JDogo as from JSON (364 vs 369 of 370, not a significant difference), with 40% fewer input tokens |
-| **Exact answers** | 250 of 250 counting questions right with `ask()` on five current models, against 222 when the model reads the rows itself |
-| **Safe to adopt** | Any JSON is valid JDogo, so readers accept both and you can switch one service at a time |
-
-<img src="https://jdogo.dev/assets/readme/tokens.svg" alt="Prompt tokens for 60 production payloads: JDogo 111,674, TOON 161,677, JSON 240,541" width="100%">
-
-<img src="https://jdogo.dev/assets/readme/answers.svg" alt="Counting and totals questions answered right of 250: JDogo ask() 250, model reading JDogo 222, model reading TOON 222" width="100%">
-
-| | JSON | TOON 4.4 | **JDogo** |
-|---|:---:|:---:|:---:|
-| Tokens, 60 production payloads (o200k) | 240,541 | 161,677 | **111,674** |
-| Exact round trips, 200 cases | 200 | 192 | **200** |
-| Keys written once per table | | ✓ | ✓ |
-| Compresses step, prefix, constant and repeated-value columns | | | ✓ |
-| Sends JSON when that is cheaper (`optimize()`) | | | ✓ |
-| Computes answers locally and checks them (`ask()`) | | | ✓ |
-
-Every case, model call and measurement: [jdogo.dev/benchmarks](https://jdogo.dev/benchmarks).
-
-## Install
+<p align="center">
+  <img src="https://jdogo.dev/assets/readme/demo-compress.gif" alt="Animated demo: JSON collapsing into compact JDogo from 121 tokens down to 67 tokens" width="100%">
+</p>
 
 ```bash
 pip install jdogo
 ```
 
-Optional extras:
-
-| Install | Adds |
-|---|---|
-| `pip install "jdogo[tokens]"` | exact token counts in `optimize()` with `tiktoken`; without it, counts are estimated (within about 15%) |
-| `pip install "jdogo[pandas]"` | the DataFrame helpers |
-| `pip install "jdogo[all]"` | both |
-
-On Ubuntu 23.04+, Debian 12+ and other systems whose Python is managed by the OS, `pip install` outside a virtual environment stops with `error: externally-managed-environment`. Install into a virtual environment, or use pipx for the command line only:
-
-```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install jdogo
-```
-
-```bash
-pipx install jdogo
-```
-
-## Quick start
-
 ```python
 import jdogo
 
-orders = [{"id": 1001 + i, "customer": f"Customer {i % 3}",
-           "status": ["shipped", "pending"][i % 2], "total": 20 + 5 * i} for i in range(6)]
+orders = [
+    {"id": 1001, "customer": "Ada Lovelace", "status": "shipped", "total": 20},
+    {"id": 1002, "customer": "Grace Hopper", "status": "pending", "total": 25},
+    {"id": 1003, "customer": "Alan Turing",  "status": "shipped", "total": 30},
+]
 
-text = jdogo.encode(orders)
-print(text)
-assert jdogo.decode(text) == orders
+text = jdogo.encode(orders)          # compact table for LLMs or APIs
+assert jdogo.decode(text) == orders  # every value back, byte-exact
 ```
 
+Output:
 ```text
-@id+,customer,status,total
-1001,Customer 0,shipped,20
-1,Customer 1,pending,25
-1,Customer 2,shipped,30
-1,Customer 0,pending,35
-1,Customer 1,shipped,40
-1,Customer 2,pending,45
+@id,customer,status,total
+1001,Ada Lovelace,shipped,20
+1002,Grace Hopper,pending,25
+1003,Alan Turing,shipped,30
 ```
 
-The header names each column once. `id+` stores the step between rows instead of every id.
+> **Optional extras:** `pip install "jdogo[tokens]"` (exact `tiktoken` counts), `pip install "jdogo[pandas]"` (DataFrame helpers), or `pip install "jdogo[all]"`.
 
-### Send whichever format is cheaper
+<details>
+<summary>Using Debian/Ubuntu with <code>externally-managed-environment</code>?</summary>
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install jdogo
+# Or for the CLI only:
+pipx install jdogo
+```
+
+</details>
+
+---
+
+## Measured, not promised
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://jdogo.dev/assets/readme/tokens-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://jdogo.dev/assets/readme/tokens-light.svg">
+    <img alt="Prompt tokens across 60 production payloads: JDogo 111,674 vs TOON 161,677 vs JSON 240,541" src="https://jdogo.dev/assets/readme/tokens.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://jdogo.dev/assets/readme/answers-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://jdogo.dev/assets/readme/answers-light.svg">
+    <img alt="Counting and totals answered right: JDogo ask() 250/250 vs models reading rows 222/250" src="https://jdogo.dev/assets/readme/answers.svg" width="100%">
+  </picture>
+</p>
+
+- **−53.6% prompt tokens** vs. minified JSON and **−30.9%** vs. TOON 4.4 across 60 production payloads (`o200k`).
+- **200/200 exact round trips** (vs. TOON `192/200`, Avro `161/200`), preserving key order, 50-digit decimals, and arbitrary-size ints.
+- **30.8% smaller than gzipped JSON** and **20.5% smaller than gzipped Avro** between services, with no schema registry.
+
+---
+
+## Core API
+
+### 1. Send whichever format is cheaper (`optimize`)
 
 ```python
-text, receipt = jdogo.optimize(rows)
-receipt["chosen"]        # "jdogo" (or "json" when that is cheaper)
-receipt["savedPercent"]  # 58.7
+res = jdogo.optimize(rows)
+res.text                     # JDogo, or JSON if the instruction costs more than it saves
+res.receipt["chosen"]        # "jdogo" | "jdogo-typed" | "json"
+res.receipt["savedPercent"]  # e.g. 58.7
 ```
 
-`optimize()` counts the short instruction a model needs to read JDogo, and sends plain JSON when that is cheaper (for a row or two). It never sends a format that does not decode back to your data, and the receipt shows every measurement.
+Track savings in production with `on_receipt()`:
 
-### Exact answers with `ask()`
+```python
+stop = jdogo.on_receipt(lambda r: logger.info("jdogo saved %.1f%%", r["savedPercent"]))
+```
 
-Models are good at understanding a question and bad at counting rows. `ask()` splits the work: the model writes a short expression, and JDogo computes the answer locally over every row.
+### 2. Exact answers over rows (`ask`)
+
+<p align="center">
+  <img src="https://jdogo.dev/assets/readme/demo-ask.gif" alt="Animated demo: jdogo.ask() using a schema card and local compute to get 250/250 exact answers at 94% fewer tokens" width="100%">
+</p>
+
+Models miscount rows in every format. `ask()` sends a compact schema card, lets the model write a short expression, and evaluates it locally with an independent double-check:
 
 ```python
 res = jdogo.ask("How many orders are pending?", orders, llm=call_model)
-
 res.answer      # 3
 res.expression  # count where status = "pending"
-res.row_refs    # [1002, 1004, 1006]  the rows behind the answer
-res.check       # "passed": a second, independent evaluator agrees
+res.row_refs    # [1002, 1004, 1006]
+res.check       # "passed"
 ```
 
-`call_model` is any function that takes a prompt and returns the model's text: OpenAI, Anthropic, a local model.
-
-## The API
-
-The stable core is five calls, the same in every JDogo SDK:
-
-| Call | Does |
-|---|---|
-| `encode(data, mode="compact")` | Data to JDogo text. `mode="readable"` keeps full keys and values for logs; `"typed"` adds a marker line. |
-| `decode(text)` | JDogo text, or any JSON, back to data. Invalid text raises `jdogo.DecodeError`; a safety limit `jdogo.LimitError` (`max_depth=64`, `max_collection=100_000`, `max_expansion=50_000_000`, all raisable for large trusted data). |
-| `optimize(data)` | The cheaper of JDogo and JSON for a prompt, with a `Receipt`. |
-| `ask(question, rows, llm=...)` | An answer computed over your rows, with the expression, the rows used and an independent check. |
-| `on_receipt(listener)` | Log or export every `optimize()` receipt. |
-
-Plus `dump` / `load` for files, and the types `OptimizeResult`, `Receipt`, `AskResult`, `JDogoError` (a `ValueError`), `DecodeError`, `EncodeError` and `LimitError`. `encode` takes JSON values (dicts with string keys, lists and tuples, strings, numbers, booleans, None) and raises `EncodeError` for anything else, such as a set or a date, instead of changing it. For application types, pass `default=` as with `json.dumps`, or the ready-made `jdogo.json_default` (dataclasses, Pydantic models, Enum, dates, Decimal, UUID, sets, bytes, paths): `jdogo.encode(rows, default=jdogo.json_default)`.
-
-Everything else is in a module that states how stable it is:
-
-| Module | Contents | Stability |
-|---|---|---|
-| `jdogo.stream` | `StreamReader`, `StreamWriter`, `iter_decode` for large tables | Stable |
-| `jdogo.dataframe` | `from_dataframe`, `to_dataframe`, `schema_card`, the `df.jdogo` accessor | Stable |
-| `jdogo.integrations` | `DocumentCompressor`, `OutputParser`, `@jdogo_tool`, `FastAPIMiddleware`, `flask_response` | Stable |
-| `jdogo.compute` | The parts behind `ask()`: prompts, `run_compute`, `verify_result` | Beta |
-| `jdogo.prompt` | `instruction_for`, `format_prompt`, `estimate_tokens`, tool-output and context wrappers | Beta |
-| `jdogo.experimental` | `context` (snapshots, deltas, signed envelopes), `providers` (OpenAI and Anthropic tool calls) | Experimental |
-
-Stable: no breaking change before the next major version. Beta: may change in a minor release, always listed in the changelog. Experimental: may change or go in any release.
-
-Upgrading from 2.x: see the [changelog](CHANGELOG.md#300---2026-12-05) for every renamed or moved name.
-
-### Command line
-
-```bash
-jdogo compact data.json      # JSON to JDogo
-jdogo decode data.jdogo      # JDogo to JSON
-jdogo stats data.json        # token savings against JSON
-jdogo --help                 # also: schemacard, eval, diff, gbnf
-```
-
-## Between services
-
-The same text that saves tokens is a compact wire format for APIs, queues and files: two thirds fewer bytes than minified JSON across 200 test payloads, a third fewer after gzip, smaller than Avro after gzip, and no schema for both sides to agree on. Every JDogo SDK, in eleven languages, reads what this one writes.
+### 3. Application types, timestamps & security limits
 
 ```python
-from jdogo.integrations import FastAPIMiddleware
-app.add_middleware(FastAPIMiddleware)   # Accept: application/jdogo gets JDogo; every other client keeps JSON
+# Dataclasses, Pydantic models, UUID, Decimal, datetime, Enum, Path:
+text = jdogo.encode(rows, default=jdogo.json_default)
+
+# Delta-encode UTC timestamps (+t / +t3) for logs and telemetry:
+text = jdogo.encode(events, time_deltas=True)
+
+# Safe by default (Spec 2.3.2): depth <= 64, collection <= 100k, expansion <= 50M chars
+rows = jdogo.decode(untrusted_text, max_expansion=50_000_000)
 ```
 
-In Flask, `flask_response(rows)` returns a JDogo response. Queues and files use `jdogo.encode` and `jdogo.decode`, and `jdogo.stream` reads and writes tables too large for memory row by row. Measurements and the rollout: [Service-to-service transfer](https://jdogo.dev/docs/use-transfer).
+---
 
-## One format, ten languages
+## Integrations & between services
 
-This package implements **JDogo spec 2.3.2**. It writes the same bytes as the nine other JDogo SDKs, which is checked on every change by shared conformance fixtures and cross-language fuzzing.
+**FastAPI content negotiation** (serves JDogo to clients sending `Accept: application/jdogo`, JSON to everyone else):
+```python
+from jdogo.integrations import FastAPIMiddleware
+app.add_middleware(FastAPIMiddleware)
+```
 
-| Language | Package |
-|---|---|
-| Java 17+ and Kotlin | `dev.jdogo:jdogo-core` on [Maven Central](https://central.sonatype.com/artifact/dev.jdogo/jdogo-core) |
-| Python | `pip install jdogo` |
-| TypeScript / JavaScript | `npm install jdogo` |
-| Go | `go get github.com/jdogo-dev/jdogo-go/v3` ([jdogo-go](https://github.com/jdogo-dev/jdogo-go)) |
-| Dart and Flutter | `dart pub add jdogo` ([jdogo-dart](https://github.com/jdogo-dev/jdogo-dart)) |
-| Swift | Swift Package Manager ([jdogo-swift](https://github.com/jdogo-dev/jdogo-swift)) |
-| C# and .NET | `dotnet add package JDogo` ([jdogo-csharp](https://github.com/jdogo-dev/jdogo-csharp)) |
-| Rust | `cargo add jdogo` ([jdogo-rust](https://github.com/jdogo-dev/jdogo-rust)) |
-| PHP | `composer require jdogo/jdogo` ([jdogo-php](https://github.com/jdogo-dev/jdogo-php)) |
-| Ruby | `gem install jdogo` ([jdogo-ruby](https://github.com/jdogo-dev/jdogo-ruby)) |
+**Streaming large tables row by row** (bounded memory):
+```python
+from jdogo.stream import iter_decode
 
-The Go, Dart, Swift, C#, Rust, PHP and Ruby SDKs are the codec, with the same `encode` and `decode`; the AI features (`ask()`, the prompt builder, the optimizer, MCP) are in Java, Python and TypeScript.
+for row in iter_decode(open("events.jdogo")):
+    process(row)
+```
 
-## Learn more
+**Command line:**
+```bash
+jdogo compact data.json              # encode JSON to JDogo
+jdogo stats data.json                # token & byte savings vs JSON
+jdogo diff before.jdogo after.jdogo  # structural diff
+```
 
-- [Documentation](https://jdogo.dev/docs/): the format, prompts, `ask()`, agents and MCP, streaming
-- [Playground](https://jdogo.dev/playground): encode your own data and compare the tokens
-- [Benchmarks](https://jdogo.dev/benchmarks): every case, format and measurement
-- [Release notes](https://jdogo.dev/docs/release-notes)
+Also included: **Flask** (`flask_response`), **pandas** (`jdogo.dataframe`: `from_dataframe`, `to_dataframe`, `schema_card`), and **LangChain** (`DocumentCompressor`, `OutputParser`, `@jdogo_tool`).
 
-## Development
+Full API & examples: **[jdogo.dev/docs/sdk/python](https://jdogo.dev/docs/sdk/python)** · **[All 11 languages](https://jdogo.dev/docs/sdks)**.
+
+---
+
+<details>
+<summary><strong>Development & testing</strong></summary>
 
 ```bash
 git clone --recurse-submodules https://github.com/jdogo-dev/jdogo-python
 cd jdogo-python
-pip install -e .
-python -m unittest discover -s tests
+pip install -e ".[all,test]"
+pytest
 ```
 
-Contributions are welcome: see [CONTRIBUTING](https://github.com/jdogo-dev/.github/blob/main/CONTRIBUTING.md). Please report security issues privately, as described in [SECURITY](https://github.com/jdogo-dev/.github/blob/main/SECURITY.md).
+</details>
 
 ## License
 
-[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+[Apache-2.0](LICENSE)
