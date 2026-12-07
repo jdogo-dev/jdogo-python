@@ -1026,7 +1026,7 @@ def instruction_for(payload: str) -> str:
         cols = payload[2:] if nl0 < 0 else payload[2:nl0]
         rows = payload.count("\n")
         lead = "Each row lists" if not cols else "Each row starts with " + cols.replace(",", ", ") + " (comma-separated), then lists"
-        return ("Data has " + str(rows) + (" row" if rows == 1 else " rows") + ", one per line after the '@:' header line. " + lead
+        return ("Data has " + _count_text(rows) + ", one per line after the '@:' header line. " + lead
                 + " only the other fields it has, as name=value separated by spaces; a field not listed is missing from that row."
                 + (" '~' is null." if ("=~" in payload or ",~" in payload) else ""))
     nl = payload.find("\n")
@@ -1048,7 +1048,7 @@ def instruction_for(payload: str) -> str:
     cells: List[str] = []
     notes: List[str] = []
     nested = _describe(specs, cells, notes)
-    rows_text = str(rows) + (" row" if rows == 1 else " rows")
+    rows_text = _count_text(rows)
     if nested:
         out = ("Data is a table of " + rows_text + ", one per line after the '@' header line. Each row's cells, in order: "
                + ("key, " if keyed else "") + ", ".join(cells) + ".")
@@ -1079,7 +1079,16 @@ class _Spec:
         self.sub: List["_Spec"] = []
 
 
-def _describe(specs: List[_Spec], cells: List[str], notes: List[str]) -> bool:
+def _count_text(rows: int) -> str:
+    # "all N rows (the complete result...)": told only "N rows", a model that cannot count the lines by eye takes the
+    # table for a summary or a cut-off page and fetches again (Qwen3.8 Flash, 5 of 5 fetch runs; agent benchmark).
+    return str(rows) + (" row" if rows == 1 else " rows") if rows < 2 else "all " + str(rows) + " rows (the complete result; nothing was left out)"
+
+
+def _describe(specs: List[_Spec], cells: List[str], notes: List[str], rel: str = "", abs_: str = "") -> bool:
+    # Columns of a flattened object are named by their path (head.ref, base.ref), and each list or wrapped object
+    # is described before the lists inside it: bare names made "ref, sha, ref, sha" ambiguous, and inner-first
+    # notes described a nested list before its parent. rel: path inside the row or list entry; abs_: from the row.
     nested = False
     for s in specs:
         if s.const is not None:
@@ -1088,20 +1097,24 @@ def _describe(specs: List[_Spec], cells: List[str], notes: List[str]) -> bool:
             continue
         if s.kind == 1 and not s.wrapped:
             nested = True
-            _describe(s.sub, cells, notes)
+            _describe(s.sub, cells, notes, rel + s.name + ".", abs_ + s.name + ".")
             continue
-        cells.append(f'"{s.name}"' if "," in s.name else s.name)
-        if s.kind == 1:
+        path = abs_ + s.name
+        name = rel + s.name
+        cells.append(f'"{name}"' if "," in name else name)
+        if s.kind in (1, 2):
             nested = True
             sub: List[str] = []
-            _describe(s.sub, sub, notes)
-            notes.append(s.name + " is written as (" + ",".join(sub) + "), left empty when missing.")
-        elif s.kind == 2:
-            nested = True
-            sub = []
-            _describe(s.sub, sub, notes)
-            notes.append(s.name + " is a list in [ ] with one entry per ';'; each entry is "
-                         + ("(" + ",".join(sub) + ") or ~" if s.wrapped else ",".join(sub)) + ".")
+            inner: List[str] = []
+            _describe(s.sub, sub, inner, "", path + ".")
+            if s.kind == 1:
+                notes.append(path + " is written as (" + ",".join(sub) + "), left empty when missing.")
+            else:
+                notes.append(path + " is a list in [ ] with one entry per ';'; each entry is "
+                             + ("(" + ",".join(sub) + ") or ~" if s.wrapped else ",".join(sub)) + ".")
+            for n in inner:
+                if n != _CONST_NOTE or n not in notes:
+                    notes.append(n)
         elif s.prefix is not None or s.suffix is not None:
             # Describe the column, not a task: told to "add" text, some models narrate doing it instead of answering.
             if s.prefix is not None and s.suffix is not None:
@@ -1110,7 +1123,7 @@ def _describe(specs: List[_Spec], cells: List[str], notes: List[str]) -> bool:
                 what = "starts with '" + s.prefix + "'"
             else:
                 what = "ends with '" + s.suffix + "'"
-            notes.append("In column " + s.name + " (header '" + s.raw + "'), every value " + what
+            notes.append("In column " + path + " (header '" + s.raw + "'), every value " + what
                          + "; the rows leave that part out.")
     return nested
 
