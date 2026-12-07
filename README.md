@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/jdogo/"><img src="https://img.shields.io/pypi/v/jdogo.svg?style=flat-square&label=PyPI&color=2563eb" alt="PyPI"></a>
-  <a href="https://pypi.org/project/jdogo/"><img src="https://img.shields.io/pypi/pyversions/jdogo.svg?style=flat-square&color=0f172a" alt="Python versions"></a>
+  <a href="https://pypi.org/project/jdogo/"><img src="https://img.shields.io/pypi/v/jdogo.svg?style=flat-square&logo=pypi&logoColor=white&label=PyPI&color=3776ab" alt="PyPI"></a>
+  <a href="https://pypi.org/project/jdogo/"><img src="https://img.shields.io/pypi/pyversions/jdogo.svg?style=flat-square&logo=python&logoColor=white&color=0f172a" alt="Python versions"></a>
   <a href="https://github.com/jdogo-dev/jdogo-spec"><img src="https://img.shields.io/badge/spec-2.3.2-0f172a?style=flat-square" alt="Spec 2.3.2"></a>
   <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/badge/license-Apache--2.0-10b981?style=flat-square" alt="Apache-2.0"></a>
   <a href="https://jdogo.dev/docs/sdk/python"><img src="https://img.shields.io/badge/docs-jdogo.dev-f5b700?style=flat-square" alt="Docs"></a>
