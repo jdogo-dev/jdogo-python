@@ -61,7 +61,7 @@ class TestLegibleEncoderParity(unittest.TestCase):
     def test_format_prompt_layout(self):
         rows = [{"tx_id": "TX_%d" % i, "amount": i + 0.5} for i in range(1, 30)]
         p = format_prompt(rows, "Total?")
-        self.assertTrue(p.startswith("Data is a CSV table of 29 rows"))
+        self.assertTrue(p.startswith("Data is a CSV table of all 29 rows (the complete result; nothing was left out)"))
         # Tables of 20+ rows are numbered by default (spec 2.3 rule 3.4); number_rows=False turns it off
         self.assertIn("\n\nData (29 rows):\n@tx_id,amount\n1. TX_1,1.5\n", p)
         self.assertIn("Rows are numbered 1., 2., ... to help counting", p)
