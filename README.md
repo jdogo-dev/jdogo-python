@@ -23,6 +23,7 @@ No runtime dependencies. Python 3.9 and newer. **[Try it on your own data in the
 | | Measured |
 |---|---|
 | **Fewer tokens** | −53% prompt tokens against JSON, −30% against TOON 4.4, on 60 production payloads (o200k) |
+| **Smaller on the wire** | 66% fewer bytes than minified JSON on 200 test payloads, 31% fewer after gzip and 21% smaller than Avro after gzip, with no schema to share |
 | **Lossless** | 200 of 200 round trips exact, including 50-digit decimals and 200-bit integers |
 | **Same accuracy, lower cost** | Five current models answered 74 table questions about as well from JDogo as from JSON (364 vs 369 of 370, not a significant difference), with 40% fewer input tokens |
 | **Exact answers** | 250 of 250 counting questions right with `ask()` on five current models, against 222 when the model reads the rows itself |
@@ -154,6 +155,17 @@ jdogo decode data.jdogo      # JDogo to JSON
 jdogo stats data.json        # token savings against JSON
 jdogo --help                 # also: schemacard, eval, diff, gbnf
 ```
+
+## Between services
+
+The same text that saves tokens is a compact wire format for APIs, queues and files: two thirds fewer bytes than minified JSON across 200 test payloads, a third fewer after gzip, smaller than Avro after gzip, and no schema for both sides to agree on. Every JDogo SDK, in eleven languages, reads what this one writes.
+
+```python
+from jdogo.integrations import FastAPIMiddleware
+app.add_middleware(FastAPIMiddleware)   # Accept: application/jdogo gets JDogo; every other client keeps JSON
+```
+
+In Flask, `flask_response(rows)` returns a JDogo response. Queues and files use `jdogo.encode` and `jdogo.decode`, and `jdogo.stream` reads and writes tables too large for memory row by row. Measurements and the rollout: [Service-to-service transfer](https://jdogo.dev/docs/use-transfer).
 
 ## One format, ten languages
 
