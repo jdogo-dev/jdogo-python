@@ -2,6 +2,13 @@
 
 All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec).
 
+## [3.0.2] - 2026-12-08
+
+Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.1.
+
+- **Readable instruction wording** (the same text in Python, TypeScript and Java): the sentence that tells a model how to read a readable or `auto` table names nested columns by their full path (`customer.name`), explains list notes outer list first, and says the table holds every row. The encoded data does not change; prompts that include the instruction do.
+- Tests run the shared vectors of spec commit `89e5317` (6 new API cases).
+
 ## [3.0.1] - 2026-12-06
 
 Spec 2.3.2. No output changes: every document is written with the same bytes as 3.0.0.
