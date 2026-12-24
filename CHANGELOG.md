@@ -2,7 +2,9 @@
 
 All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec).
 
-## [Unreleased]
+## [3.1.0] - 2026-12-24
+
+All 11 JDogo SDKs are released together as 3.1.0, on jdogo-spec `471a217` (218 shared compute cases).
 
 Fixes in `jdogo.compute`: a wrong total can no longer pass the independent check. The same rules as jdogo-js 3.0.3, checked by the new exact-sum cases in `spec/fixtures/compute_vectors.json`.
 
@@ -10,6 +12,7 @@ Fixes in `jdogo.compute`: a wrong total can no longer pass the independent check
 - **Decimals add as written.** A `sum` with floats adds each value as the decimal it prints as: `0.1 + 0.2` is `0.3` (it was `0.30000000000000004`) and `1e308 + 1e308` is exact. A float total stays a float when a float holds it exactly; otherwise a whole total is an `int` and any other total its digits in a `str`. Sums of `int`s are unchanged.
 - **Out-of-range values fail.** `inf` and `nan` in an aggregate return an error ("Value out of range") instead of `inf`. The check reports them as `not checked: value out of range`.
 - `avg` divides the exact total, and `median` takes its midpoint without overflowing.
+- Tests run all 218 shared compute cases of jdogo-spec `471a217`, including group-by by exact totals and exact decimal checks (Python already passed them).
 
 ## [3.0.2] - 2026-12-08
 
