@@ -1124,13 +1124,16 @@ def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[st
                             if v is not None:
                                 if not isinstance(v, (int, float)) or isinstance(v, bool):
                                     return _fail_res(f"Non-numeric value in {sub_agg_name}: {v}")
-                                vals.append(float(v))
+                                vals.append(v)
+                    # Groups rank by their exact totals, rounded once (the built-in sum() of floats is only
+                    # compensated from Python 3.12, so 1e14 + 0.001 - 1e14 could lose to 0.0005 before it)
+                    finite = all(math.isfinite(x) for x in vals)
                     if not vals:
                         score = 0.0 if sub_agg_name == "sum" else None
                     elif sub_agg_name == "sum":
-                        score = sum(vals)
+                        score = float(_exact_sum(vals)) if finite else math.fsum(vals)
                     elif sub_agg_name == "avg":
-                        score = sum(vals) / len(vals)
+                        score = _exact_avg(vals) if finite else math.fsum(vals) / len(vals)
 
                 if score is not None:
                     group_scores.append((score, g_idx, g_key))
@@ -1146,8 +1149,8 @@ def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[st
             if g.limit and g.limit > 1:
                 sign = -1 if g.order == "top" else 1
                 ordered = sorted(group_scores, key=lambda item: (sign * item[0], item[1]))
-                if len(ordered) > g.limit and abs(ordered[g.limit - 1][0] - ordered[g.limit][0]) < 1e-9:
-                    tied = [str(k) for (sc, _i, k) in ordered if abs(sc - ordered[g.limit - 1][0]) < 1e-9]
+                if len(ordered) > g.limit and ordered[g.limit - 1][0] == ordered[g.limit][0]:
+                    tied = [str(k) for (sc, _i, k) in ordered if sc == ordered[g.limit - 1][0]]
                     return _fail_res(f"Tie at position {g.limit} between groups: {', '.join(tied)}")
                 return _success_res([k for (_s, _i, k) in ordered[: g.limit]], matched_rows, row_refs, row_refs_capped)
 
@@ -1160,7 +1163,7 @@ def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[st
                 group_scores.sort(key=lambda item: item[0])
 
             winning_score = group_scores[0][0]
-            tied = [item for item in group_scores if abs(item[0] - winning_score) < 1e-9]
+            tied = [item for item in group_scores if item[0] == winning_score]
             if len(tied) > 1:
                 tied_sorted = sorted(tied, key=lambda item: item[1])
                 tied_keys_str = ", ".join(str(item[2]) for item in tied_sorted)
