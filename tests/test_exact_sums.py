@@ -38,3 +38,14 @@ class ExactSums(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExactGroupBy(unittest.TestCase):
+    def test_groups_rank_by_exact_totals(self):
+        # the built-in sum() of floats is only compensated from Python 3.12; this failed on 3.9 to 3.11
+        data = [{"team": "A", "v": 100000000000000}, {"team": "A", "v": 0.001},
+                {"team": "A", "v": -100000000000000}, {"team": "B", "v": 0.0005}]
+        self.assertEqual(run_compute("top group by team with sum(v)", data)["value"], "A")
+        self.assertEqual(run_compute("bottom group by team with sum(v)", data)["value"], "B")
+        self.assertEqual(run_compute("rank group by team with sum(v)", data)["value"], ["A", "B"])
+        self.assertEqual(run_compute("top group by team with avg(v)", data)["value"], "B")
