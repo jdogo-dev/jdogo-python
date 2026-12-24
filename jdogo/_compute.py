@@ -7,6 +7,7 @@ Zero execution of model text (no eval/exec).
 
 from typing import Any, Dict, List, Optional, Tuple, Set, Union
 import json
+import decimal
 import math
 import re
 
@@ -934,6 +935,43 @@ def _find_id_column(data: Any, id_column: Optional[str] = None) -> Optional[str]
 find_id_column = _find_id_column
 
 
+_EXACT = decimal.Context(prec=60)
+
+
+def _as_written(x: Any) -> decimal.Decimal:
+    """A number as the decimal it prints as: 0.1 is 0.1, and 1e308 is 10**308 (not the float's binary value)."""
+    return decimal.Decimal(x) if isinstance(x, int) else decimal.Decimal(repr(x))
+
+
+def _plain(d: decimal.Decimal) -> str:
+    """A finite Decimal in plain digits, without exponent or trailing zeros: 2E+2 -> "200", 0.30 -> "0.3"."""
+    text = format(d, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
+def _exact_sum(values: List[Any]) -> Any:
+    """Sum without floating-point drift. Ints add as Python ints (exact); otherwise each value adds as the decimal it
+    prints as, so 0.1 + 0.2 is 0.3. The result is a float when a float holds the total exactly, else an int for a
+    whole total, else its decimal digits as a string (for example "10000000000000000.5"), as in the other SDKs."""
+    if all(isinstance(v, int) for v in values):
+        return sum(values)
+    total = sum((_as_written(v) for v in values), decimal.Decimal(0))
+    f = float(total)
+    if math.isfinite(f) and decimal.Decimal(repr(f)) == total:
+        return f  # a float total stays a float (1.5 + 2.5 is 4.0)
+    if total == total.to_integral_value():
+        return int(total)  # a whole total too large for a float to hold exactly
+    return _plain(total)
+
+
+def _exact_avg(values: List[Any]) -> float:
+    """The mean from the exact total, rounded once."""
+    total = sum((_as_written(v) for v in values), decimal.Decimal(0))
+    return float(_EXACT.divide(total, decimal.Decimal(len(values))))
+
+
 def _success_res(value: Any, matched_rows: int, row_refs: List[Any], row_refs_capped: bool) -> Dict[str, Any]:
     return {
         "ok": True,
@@ -1151,13 +1189,18 @@ def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[st
             if 0 < n_text < len(values):
                 return _fail_res(f"Mixed text and numbers in {agg_name}")
 
+        if any(isinstance(v, float) and not math.isfinite(v) for v in values):
+            return _fail_res(f"Value out of range in {agg_name}: a value is not a finite number")
         if agg_name == "sum":
-            res = sum(values) if values else 0
+            res = _exact_sum(values) if values else 0
             return _success_res(res, matched_rows, row_refs, row_refs_capped)
         if agg_name == "avg":
             if not values:
                 return _success_res(None, matched_rows, row_refs, row_refs_capped)
-            return _success_res(sum(values) / len(values), matched_rows, row_refs, row_refs_capped)
+            avg = _exact_avg(values)
+            if not math.isfinite(avg):
+                return _fail_res("Value out of range in avg: the result is not a finite number")
+            return _success_res(avg, matched_rows, row_refs, row_refs_capped)
         if agg_name == "min":
             if not values:
                 return _success_res(None, matched_rows, row_refs, row_refs_capped)
@@ -1171,7 +1214,7 @@ def _evaluate(query: Query, data: List[Any], with_refs: bool = False) -> Dict[st
                 return _success_res(None, matched_rows, row_refs, row_refs_capped)
             ordered = sorted(values)
             mid = len(ordered) // 2
-            med = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+            med = ordered[mid] if len(ordered) % 2 else ordered[mid - 1] / 2 + ordered[mid] / 2
             return _success_res(med, matched_rows, row_refs, row_refs_capped)
 
         return _fail_res(f"Unknown aggregate {agg_name}")
@@ -1309,12 +1352,18 @@ def _recompute(q: Query, data: List[Any]) -> Any:
         return min(values) if agg.name == "min" else max(values)
     if any(not _is_num(v) for v in values):
         raise _NotCheckable("non-numeric values")
+    if any(isinstance(v, float) and not math.isfinite(v) for v in values):
+        raise _NotCheckable("value out of range")
     if agg.name == "sum":
+        # whole numbers are recounted exactly (a float whole number as the integer it prints as), so a total past
+        # 2**53 cannot agree with a rounded one
+        if all(isinstance(v, int) or v.is_integer() for v in values):
+            return sum(v if isinstance(v, int) else int(decimal.Decimal(repr(v))) for v in values)
         return math.fsum(values)
     if not values:
         return None
     if agg.name == "avg":
-        return math.fsum(values) / len(values)
+        return math.fsum(v / len(values) for v in values)  # divide first: no overflow
     if agg.name == "min":
         return min(values)
     if agg.name == "max":
@@ -1325,11 +1374,28 @@ def _recompute(q: Query, data: List[Any]) -> Any:
     raise _NotCheckable(agg.name)
 
 
+_WHOLE = re.compile(r"-?\d+")
+_DECIMAL = re.compile(r"-?\d+(\.\d+)?")
+
+
 def _close(a: Any, b: Any) -> bool:
     if a is None or b is None:
         return a is None and b is None
-    if isinstance(a, str) or isinstance(b, str):
+    if isinstance(a, str) and isinstance(b, str):
         return a == b
+    if isinstance(a, str) or isinstance(b, str):
+        # an exact total given as digits against a number: whole numbers must match exactly, decimals within tolerance
+        text, num = (a, b) if isinstance(a, str) else (b, a)
+        if _WHOLE.fullmatch(text):
+            return (isinstance(num, int) or (isinstance(num, float) and num.is_integer())) and int(num) == int(text)
+        if not _DECIMAL.fullmatch(text):
+            return False
+        a, b = float(text), num
+    if isinstance(a, int) and isinstance(b, int):
+        return a == b  # whole numbers: exact, so a rounded total is a mismatch
+    if isinstance(a, int) != isinstance(b, int) and (abs(a) > 2**53 or abs(b) > 2**53):
+        x, y = (a, b) if isinstance(a, int) else (b, a)
+        return isinstance(y, float) and y.is_integer() and x == int(y)
     return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
 
 
