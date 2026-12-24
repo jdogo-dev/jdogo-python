@@ -1,3 +1,4 @@
+import decimal
 import json
 import math
 import os
@@ -28,7 +29,12 @@ class TestComputeConformance(unittest.TestCase):
                     res = run_compute(expr, data, with_refs=bool(v.get("with_refs")))
                     self.assertEqual(res["ok"], exp["ok"], f"[{name}] ok mismatch on {expr}")
                     if exp["ok"]:
-                        if exp["value"] is None:
+                        if "exact_value" in exp:
+                            # the result must equal these decimal digits exactly (an int, a float or digits in a string)
+                            got = res["value"]
+                            got_dec = decimal.Decimal(got) if isinstance(got, (int, str)) else decimal.Decimal(repr(got))
+                            self.assertEqual(got_dec, decimal.Decimal(exp["exact_value"]), f"[{name}] exact value on {expr}: got {got!r}")
+                        elif exp["value"] is None:
                             self.assertIsNone(res["value"], f"[{name}] value mismatch on {expr}")
                         elif isinstance(exp["value"], (int, float)):
                             self.assertAlmostEqual(res["value"], exp["value"], places=5, msg=f"[{name}] value mismatch on {expr}")
