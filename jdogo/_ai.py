@@ -150,7 +150,7 @@ COUNT_Q = re.compile(r"\bhow\s+many\b|^\s*count\b|\b(?:total\s+)?number\s+of\s+\
 NOT_COUNT = re.compile(r"\b(?:phone|account|order|serial|tracking|reference|invoice|version|"
                        r"street|house|room|seat|model|part|id)\s+number\b", re.I)
 ALREADY_LISTS = re.compile(r"\b(?:list|enumerate|which|ids?)\b", re.I)
-TRAILING = re.compile(r"\s*(?:respond|reply|answer)\s+with\s+only\b[^.?!]*[.?!]?\s*$", re.I)
+TRAILING = re.compile(r"(?:respond|reply|answer)\s+with\s+only\b[^.?!]*(?:[.?!]\s*)?$", re.I)
 
 def is_count_question(q: str) -> bool:
     """True when question asks for a count and does not already ask for a list/id."""

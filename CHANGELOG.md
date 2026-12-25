@@ -2,6 +2,10 @@
 
 All notable changes to the Python implementation. The format itself is versioned in [jdogo-spec](https://github.com/jdogo-dev/jdogo-spec).
 
+## Unreleased
+
+- **`ground()` (count grounding in `format_query_prompt` and `ask()`) no longer slows down on long questions.** The pattern that strips a trailing "respond with only ..." backtracked on long runs of whitespace (Python: 12 s on 20,000 spaces). The new pattern gives the same result on every input; the same change is in the TypeScript SDK, where 300,000 random questions were compared and none differ.
+
 ## [3.1.1] - 2026-12-25
 
 All 11 JDogo SDKs are released together as 3.1.1, on jdogo-spec `471a217`. The only code change is in jdogo-js (TypeScript / JavaScript).
